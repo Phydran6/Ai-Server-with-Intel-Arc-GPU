@@ -1,8 +1,8 @@
 # ComfyUI AI Server with Intel Arc GPU in a Hyper-V VM
 
-One command on a Windows 11 PC creates an Ubuntu 24.04 VM, gives it access to the Intel Arc GPU of the PC and installs ComfyUI in it. Windows keeps using the GPU as well.
+One command on a Windows 11 PC creates an Ubuntu 24.04 VM, gives it access to the Intel Arc GPU of the PC and installs ComfyUI in it, with a simple page on top: image in, prompt, go. Windows keeps using the GPU as well.
 
-> ⚠️ **Experimental.** Microsoft supports sharing a GPU with a Hyper-V VM only on Windows Server. On Windows 11 Pro it uses the same technique as WSL2, but [without support](https://learn.microsoft.com/en-us/troubleshoot/windows-server/virtualization/troubleshoot-hyper-v-gpu-assignment-partitioning-passthrough-issues). This script has not run with a real Arc card yet, see [What has been tested](#what-has-been-tested). The proven way is [WSL2](WSL2-Setup-Anleitung.md).
+> ⚠️ **Experimental.** Microsoft supports sharing a GPU with a Hyper-V VM only on Windows Server. On Windows 11 Pro it uses the same technique as WSL2, but [without support](https://learn.microsoft.com/en-us/troubleshoot/windows-server/virtualization/troubleshoot-hyper-v-gpu-assignment-partitioning-passthrough-issues). It works with an Arc A770, see [What has been tested](#what-has-been-tested). The way with more experience behind it is [WSL2](WSL2-Setup-Anleitung.md).
 
 ## Why Hyper-V?
 
@@ -21,8 +21,8 @@ Compared to WSL2, the VM is a separate server with its own network address that 
 - Virtualization enabled in the BIOS
 - Intel Arc GPU with the current Intel graphics driver
 - 32GB RAM recommended, half of it is reserved for the VM while it runs
-- 25GB free disk space, plus the models
-- About 5GB of downloads
+- 40GB free disk space, more for additional models
+- About 18GB of downloads
 
 ## Quick Start
 
@@ -42,11 +42,21 @@ The script shows which GPU it found and what it is going to create. Press Enter 
 
 **Write down the password** it shows. You need it to log in at the VM's screen.
 
-### 3. Open ComfyUI
+### 3. Make images
 
-When the script is done, it shows the address, normally:
+When the script is done, open **AI Images** on your desktop, or `http://ai-server.mshome.net:8188/simple`:
 
-`http://ai-server.mshome.net:8188`
+1. Drop an image on the page, or click to choose one. Leave this out to create a new image.
+2. Write what should change, for example "Turn the background into a beach". The prompt can be in German.
+3. Press Enter. **Keep editing** uses the result as the next input.
+
+The page uses [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (Apache 2.0 license). The first image takes longer, because the model has to be loaded.
+
+Everything else, such as videos and own workflows, is in ComfyUI itself: `http://ai-server.mshome.net:8188`
+
+### Already installed?
+
+Run the same command again. It updates the VM, adds what is missing and keeps your models and images.
 
 ## Options
 
@@ -74,12 +84,13 @@ On Windows:
 - turns on Hyper-V, and installs WSL (without a distribution) if it is missing, because the VM needs its GPU libraries
 - downloads Ubuntu 24.04 from Canonical, checks the checksum and creates the VM. Secure Boot is off, because the GPU module is built inside the VM
 - copies the Linux files of the Windows GPU driver to a second disk of the VM
-- creates an SSH key in `%USERPROFILE%\.ssh\ai-server`
+- creates an SSH key in `%USERPROFILE%\.ssh\ai-server` and the desktop shortcut **AI Images**
 
 Inside the VM:
 
 - installs Ubuntu's Azure kernel, which is made for Hyper-V, and builds Microsoft's GPU module `dxgkrnl` for it
 - installs Intel's GPU runtime, PyTorch with XPU support and ComfyUI with its Manager
+- downloads FLUX.2 [klein] 4B (12.5GB) and adds the page `/simple` to ComfyUI
 - runs ComfyUI as the service `comfyui`, which starts by itself
 
 ## Everyday use
@@ -94,6 +105,12 @@ Stop-VM ai-server     # shut down, gives the RAM back to Windows
 ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net
 ```
 
+Copy all images made with the simple page to the PC:
+
+```powershell
+scp -i $HOME\.ssh\ai-server -r ai@ai-server.mshome.net:ComfyUI/output/simple $HOME\Pictures
+```
+
 Update ComfyUI (in the VM):
 
 ```bash
@@ -105,7 +122,7 @@ sudo systemctl restart comfyui
 
 ### ⚠️ After every update of the Windows GPU driver
 
-The driver files inside the VM must match the Windows driver. Run the installer again, it only refreshes these files and restarts the VM.
+The driver files inside the VM must match the Windows driver. Run the installer again, it refreshes these files and restarts the VM.
 
 ## Models
 
@@ -176,14 +193,18 @@ Windows and the VM share the video memory: close games and other GPU programs. S
 
 ## Remove everything
 
-This deletes the VM **including all models and generated files**:
+In PowerShell as **Administrator**:
 
 ```powershell
-Stop-VM ai-server -TurnOff
-$disks = (Get-VMHardDiskDrive ai-server).Path
-Remove-VM ai-server -Force
-Remove-Item $disks
+irm https://raw.githubusercontent.com/Phydran6/Ai-Server-with-Intel-Arc-GPU/main/uninstall.ps1 | iex
 ```
+
+This deletes the VM **including all models and images**, the SSH key and the desktop shortcut. It asks before it starts, and then separately:
+
+- **Hyper-V:** whether to turn it off. If there are other VMs, it stays on without asking.
+- **WSL:** whether to uninstall it. If there is a Linux installed in it, it stays without asking.
+
+For a VM with another name, download the script and run it with `-VMName`.
 
 ## What has been tested
 

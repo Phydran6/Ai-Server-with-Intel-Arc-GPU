@@ -3,7 +3,8 @@
 #
 #   irm https://raw.githubusercontent.com/Phydran6/Ai-Server-with-Intel-Arc-GPU/main/install.ps1 | iex
 #
-# Run it again after a Windows GPU driver update: it then refreshes the driver files inside the VM.
+# Run it again after a Windows GPU driver update or to get the current version of this script into the VM.
+# To remove everything: uninstall.ps1
 # Guide and options: HyperV-Setup-Anleitung.md
 #
 # Keep this file pure ASCII: Windows PowerShell 5.1 misreads anything else when the file is run from disk.
@@ -97,7 +98,7 @@ install_kernel() {
     [[ $(uname -r) == *-azure ]] && modinfo dxgkrnl >/dev/null 2>&1 && return
     [ ! -e "$DONE/kernel" ] || fail "The VM did not start the Azure kernel with the GPU module (running: $(uname -r))"
 
-    status "1/4 Installing the Hyper-V kernel and the GPU module"
+    status "1/5 Installing the Hyper-V kernel and the GPU module"
     # Right after the first boot the network or the package lists can still be busy.
     for _ in 1 2 3 4 5 6; do
         if apt_get update -o APT::Update::Error-Mode=any; then break; fi
@@ -106,13 +107,13 @@ install_kernel() {
     apt_get install linux-azure-lts-24.04 dkms gcc make
     install_dxgkrnl "$(linux-version list | grep -- '-azure$' | linux-version sort | tail -n 1)"
     touch "$DONE/kernel"
-    status "1/4 Restarting the VM with the new kernel"
+    status "1/5 Restarting the VM with the new kernel"
     systemctl reboot
     exit 0
 }
 
 install_gpu_runtime() {
-    status "2/4 Checking the GPU"
+    status "2/5 Checking the GPU"
     modprobe dxgkrnl
     # /dev/dxg also exists without a GPU, so look for the virtual GPU itself: Microsoft (1414), device 008e.
     [ -n "$(lspci -n -d 1414:008e)" ] ||
@@ -126,7 +127,7 @@ install_gpu_runtime() {
     ldconfig
 
     if [ ! -e "$DONE/gpu-runtime" ]; then
-        status "2/4 Installing Intel's GPU runtime"
+        status "2/5 Installing Intel's GPU runtime"
         add-apt-repository -y ppa:kobuk-team/intel-graphics
         apt_get install libze-intel-gpu1 intel-opencl-icd clinfo
         touch "$DONE/gpu-runtime"
@@ -137,7 +138,7 @@ install_gpu_runtime() {
 
 install_comfyui() {
     [ ! -e "$DONE/comfyui" ] || return 0
-    status "3/4 Installing PyTorch and ComfyUI (large download)"
+    status "3/5 Installing PyTorch and ComfyUI (large download)"
     apt_get install python3-venv git
     runuser -u "$APP_USER" -- env HOME="/home/$APP_USER" TORCH="$TORCH" bash -euo pipefail <<'EOF' ||
 export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_PROGRESS_BAR=off PIP_RETRIES=10
@@ -170,10 +171,9 @@ EOF
     touch "$DONE/comfyui"
 }
 
-start_comfyui() {
-    local gpu
-    status "4/4 Testing PyTorch on the GPU"
-    gpu=$(runuser -u "$APP_USER" -- "$COMFYUI/venv/bin/python" - <<'EOF'
+test_gpu() {
+    status "4/5 Testing PyTorch on the GPU"
+    GPU=$(runuser -u "$APP_USER" -- "$COMFYUI/venv/bin/python" - <<'EOF'
 import torch
 assert torch.xpu.is_available(), "PyTorch does not see the GPU"
 a = torch.randn(512, 512)
@@ -182,13 +182,330 @@ assert torch.allclose((g @ g).cpu(), a @ a, atol=0.01), "The GPU returns wrong r
 print(torch.xpu.get_device_name(0))
 EOF
     ) || fail "PyTorch cannot use the GPU (details: journalctl -u ai-server-setup)"
-    systemctl start comfyui     # not enabled on its own: at boot it has to wait for the checks above
+}
+
+# The image model of the simple page: FLUX.2 [klein] 4B, Apache 2.0 license.
+download_model() {
+    local file=$COMFYUI/models/$1 sha256=$2 url=https://huggingface.co/$3
+    [ ! -e "$file" ] || return 0
+    status "5/5 Downloading the image model (12.5 GB): ${file##*/}"
+    # Continues where an interrupted download stopped.
+    runuser -u "$APP_USER" -- curl -fsSL --retry 10 --retry-all-errors -C - -o "$file.part" "$url" ||
+        [ "$(sha256sum "$file.part" 2>/dev/null | cut -d ' ' -f 1)" = "$sha256" ] ||
+        fail "The image model could not be downloaded. Run the installer on the PC again, it continues the download."
+    if ! echo "$sha256  $file.part" | sha256sum -c --quiet; then
+        rm -f "$file.part"
+        fail "The download of ${file##*/} is damaged. Run the installer on the PC again."
+    fi
+    mv "$file.part" "$file"
+}
+
+# A page for "image in, prompt, go". ComfyUI serves it as /simple and does the work.
+install_simple_page() {
+    local dir=$COMFYUI/custom_nodes/ai-server-simple
+    local klein=Comfy-Org/Flux-2-Klein-4B/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files
+    download_model vae/flux2-vae.safetensors \
+        868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3 "$klein/vae/flux2-vae.safetensors"
+    download_model diffusion_models/flux-2-klein-4b-fp8.safetensors \
+        97ed34fe0567e436200f2faee3939b88f2b5d99f8af2a4dc16532c4245c0ccb6 \
+        black-forest-labs/FLUX.2-klein-4b-fp8/resolve/5b4408e59397a4a37ccb46afe426d8ed86379441/flux-2-klein-4b-fp8.safetensors
+    download_model text_encoders/qwen_3_4b.safetensors \
+        6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a "$klein/text_encoders/qwen_3_4b.safetensors"
+
+    mkdir -p "$dir"
+    cat > "$dir/__init__.py" <<'EOF'
+# Adds the page /simple to ComfyUI.
+from pathlib import Path
+from aiohttp import web
+from server import PromptServer
+
+NODE_CLASS_MAPPINGS = {}
+
+
+@PromptServer.instance.routes.get("/simple")
+async def simple(request):
+    return web.FileResponse(Path(__file__).with_name("page.html"), headers={"Cache-Control": "no-cache"})
+EOF
+    cat > "$dir/page.html" <<'EOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Images</title>
+<style>
+:root { color-scheme: light dark; --page: light-dark(#f4f4f2, #161718); --card: light-dark(#fff, #212325);
+        --line: light-dark(#c9c9c4, #46494d); --soft: light-dark(#5c5f63, #a5a9ae); --blue: #0068b5; --red: light-dark(#b3261e, #ff8a80); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); font: 17px/1.5 system-ui, sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 26px; margin: 0 0 16px; }
+form, article { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 20px; }
+#drop { display: grid; place-items: center; min-height: 170px; padding: 12px; text-align: center; cursor: pointer;
+        border: 2px dashed var(--line); border-radius: 10px; color: var(--soft); }
+#drop.over, #drop:focus-within { border-color: var(--blue); }
+#drop b { display: block; color: CanvasText; font-size: 19px; }
+#drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+img { display: block; max-width: 100%; border-radius: 8px; }
+#preview { max-height: 380px; }
+textarea { width: 100%; margin: 12px 0; padding: 12px; font: inherit; color: inherit; background: var(--page);
+           border: 1px solid var(--line); border-radius: 10px; resize: vertical; }
+button, a.button { display: inline-block; padding: 10px 16px; font: inherit; color: inherit; background: none; text-decoration: none;
+                   border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+#go { width: 100%; padding: 14px; font-weight: 600; color: #fff; background: var(--blue); border-color: var(--blue); }
+#remove { margin-top: 10px; }
+progress { width: 100%; margin-top: 14px; accent-color: var(--blue); }
+#message { margin: 6px 0 0; color: var(--soft); }
+#message.error { color: var(--red); }
+article p { margin: 12px 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+<h1 data-text="title"></h1>
+<form id="form">
+  <label id="drop">
+    <input type="file" id="file" accept="image/*">
+    <span id="empty"><b data-text="drop"></b><span data-text="optional"></span></span>
+    <img id="preview" alt="" hidden>
+  </label>
+  <button type="button" id="remove" data-text="remove" hidden></button>
+  <textarea id="prompt" rows="3" required></textarea>
+  <button id="go"></button>
+  <progress id="bar" hidden></progress>
+  <p id="message" role="status"></p>
+</form>
+<div id="results"></div>
+</main>
+<script>
+const german = {
+  title: 'KI-Bilder', drop: 'Bild hierher ziehen oder klicken', optional: 'Ohne Bild wird ein neues erzeugt',
+  remove: 'Bild entfernen', edit: 'Was soll ge\u00e4ndert werden? Zum Beispiel: Mach den Hintergrund zu einem Strand',
+  create: 'Was soll auf dem Bild sein? Zum Beispiel: Ein Fuchs im Schnee, Foto', go: 'Los', cancel: 'Abbrechen',
+  prepare: 'Wird vorbereitet \u2026 (beim ersten Bild dauert das l\u00e4nger)', step: 'Schritt', finish: 'Fast fertig \u2026',
+  save: 'Speichern', more: 'Weiter bearbeiten', cancelled: 'Abgebrochen.', unreadable: 'Diese Datei ist kein Bild, das der Browser lesen kann.',
+  offline: 'Der Server antwortet nicht. L\u00e4uft die VM?', failed: 'Das hat nicht geklappt: '
+};
+const english = {
+  title: 'AI Images', drop: 'Drop an image here or click', optional: 'Without an image, a new one is created',
+  remove: 'Remove image', edit: 'What should change? For example: Turn the background into a beach',
+  create: 'What should be in the image? For example: A fox in the snow, photo', go: 'Go', cancel: 'Cancel',
+  prepare: 'Getting ready \u2026 (the first image takes longer)', step: 'Step', finish: 'Almost done \u2026',
+  save: 'Save', more: 'Keep editing', cancelled: 'Cancelled.', unreadable: 'This file is not an image the browser can read.',
+  offline: 'The server does not answer. Is the VM running?', failed: 'That did not work: '
+};
+const isGerman = navigator.language.startsWith('de'), text = isGerman ? german : english;
+const $ = id => document.getElementById(id);
+const client = 'simple-' + Math.random().toString(36).slice(2);
+let picture = null, job = null;       // picture: { blob, width, height } or null; job: ID of the running image or null
+
+document.documentElement.lang = isGerman ? 'de' : 'en';
+document.title = text.title;
+for (const element of document.querySelectorAll('[data-text]')) element.textContent = text[element.dataset.text];
+
+// The model works best at about one megapixel, with sides that are multiples of 16.
+async function setPicture(file) {
+  if (!file) return;
+  const image = new Image(), url = URL.createObjectURL(file);
+  try {
+    image.src = url;
+    await image.decode();
+    const scale = Math.sqrt(1024 * 1024 / (image.naturalWidth * image.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale / 16)) * 16;
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale / 16)) * 16;
+    const context = canvas.getContext('2d');
+    context.imageSmoothingQuality = 'high';
+    context.fillStyle = '#fff';       // instead of transparent areas
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(done => canvas.toBlob(done, 'image/png'));
+    picture = { blob, width: canvas.width, height: canvas.height };
+    say('');
+  } catch {
+    say(text.unreadable, true);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  showPicture();
+}
+
+function showPicture() {
+  URL.revokeObjectURL($('preview').src);
+  $('preview').hidden = $('remove').hidden = !picture;
+  $('empty').hidden = !!picture;
+  if (picture) $('preview').src = URL.createObjectURL(picture.blob); else $('preview').removeAttribute('src');
+  $('prompt').placeholder = picture ? text.edit : text.create;
+}
+
+function say(message, isError = false) {
+  $('message').textContent = message;
+  $('message').className = isError ? 'error' : '';
+}
+
+function setBusy(busy) {
+  $('bar').hidden = !busy;
+  $('bar').removeAttribute('value');
+  $('go').textContent = busy ? text.cancel : text.go;
+}
+
+async function api(path, options) {
+  let answer;
+  try { answer = await fetch(path, options); } catch { throw new Error(text.offline); }
+  const data = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw new Error(text.failed + (data.error?.message || data.error || answer.status));
+  return data;
+}
+
+const post = (path, data) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+
+// ComfyUI's own template "FLUX.2 [Klein] 4B Distilled", with or without an input image.
+function workflow(prompt, image) {
+  const width = picture?.width || 1024, height = picture?.height || 1024;
+  const nodes = {
+    model: { class_type: 'UNETLoader', inputs: { unet_name: 'flux-2-klein-4b-fp8.safetensors', weight_dtype: 'default' } },
+    clip: { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_4b.safetensors', type: 'flux2', device: 'default' } },
+    vae: { class_type: 'VAELoader', inputs: { vae_name: 'flux2-vae.safetensors' } },
+    positive: { class_type: 'CLIPTextEncode', inputs: { clip: ['clip', 0], text: prompt } },
+    negative: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['positive', 0] } },
+    guider: { class_type: 'CFGGuider', inputs: { model: ['model', 0], positive: ['positive', 0], negative: ['negative', 0], cfg: 1 } },
+    noise: { class_type: 'RandomNoise', inputs: { noise_seed: Math.floor(Math.random() * Number.MAX_SAFE_INTEGER) } },
+    sampler: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+    steps: { class_type: 'Flux2Scheduler', inputs: { steps: 4, width, height } },
+    latent: { class_type: 'EmptyFlux2LatentImage', inputs: { width, height, batch_size: 1 } },
+    sample: { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['noise', 0], guider: ['guider', 0], sampler: ['sampler', 0],
+                                                             sigmas: ['steps', 0], latent_image: ['latent', 0] } },
+    decode: { class_type: 'VAEDecode', inputs: { samples: ['sample', 0], vae: ['vae', 0] } },
+    save: { class_type: 'SaveImage', inputs: { images: ['decode', 0], filename_prefix: 'simple/image' } }
+  };
+  if (image) {
+    nodes.image = { class_type: 'LoadImage', inputs: { image } };
+    nodes.encode = { class_type: 'VAEEncode', inputs: { pixels: ['image', 0], vae: ['vae', 0] } };
+    nodes.keep = { class_type: 'ReferenceLatent', inputs: { conditioning: ['positive', 0], latent: ['encode', 0] } };
+    nodes.keepNot = { class_type: 'ReferenceLatent', inputs: { conditioning: ['negative', 0], latent: ['encode', 0] } };
+    nodes.guider.inputs.positive = ['keep', 0];
+    nodes.guider.inputs.negative = ['keepNot', 0];
+  }
+  return nodes;
+}
+
+async function run(prompt) {
+  let image = null;
+  if (picture) {
+    const data = new FormData();
+    data.append('image', picture.blob, client + '.png');
+    data.append('subfolder', 'simple');
+    data.append('overwrite', 'true');
+    const saved = await api('/upload/image', { method: 'POST', body: data });
+    image = saved.subfolder + '/' + saved.name;
+  }
+  job = (await post('/prompt', { prompt: workflow(prompt, image), client_id: client })).prompt_id;
+  for (;;) {
+    await new Promise(done => setTimeout(done, 1000));
+    const queue = await api('/queue'), result = (await api('/history/' + job))[job];
+    if (!result) {
+      if ([...queue.queue_running, ...queue.queue_pending].some(entry => entry[1] === job)) continue;
+      return null;                    // taken off the queue, or ComfyUI was restarted
+    }
+    const problem = result.status?.messages?.find(([kind]) => kind === 'execution_error' || kind === 'execution_interrupted');
+    if (problem?.[0] === 'execution_interrupted') return null;
+    if (problem) throw new Error(text.failed + problem[1].exception_message);
+    return '/view?' + new URLSearchParams(result.outputs.save.images[0]);
+  }
+}
+
+function showResult(url, prompt) {
+  const article = document.createElement('article'), image = new Image(), title = document.createElement('p');
+  const save = document.createElement('a'), more = document.createElement('button');
+  image.src = save.href = url;
+  image.alt = title.textContent = prompt;
+  save.className = 'button';
+  save.download = 'ai-image.png';
+  save.textContent = text.save;
+  more.textContent = text.more;
+  more.onclick = async () => {
+    await setPicture(await (await fetch(url)).blob());
+    $('prompt').value = '';
+    $('prompt').focus();
+    scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  article.append(image, title, save, ' ', more);
+  $('results').prepend(article);
+}
+
+// Only shows the progress. Whether the image is done is asked separately, so a lost connection does no harm.
+function listen() {
+  const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?clientId=${client}`);
+  socket.onmessage = ({ data }) => {
+    if (typeof data !== 'string' || !job) return;
+    const event = JSON.parse(data);
+    if (event.type !== 'progress' || event.data.prompt_id !== job || event.data.node !== 'sample') return;
+    const { value, max } = event.data;
+    $('bar').max = max;
+    $('bar').value = value;
+    say(value < max ? `${text.step} ${value + 1}/${max}` : text.finish);
+  };
+  socket.onclose = () => setTimeout(listen, 3000);
+}
+
+let busy = false;
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  if (busy) {
+    if (job) {
+      post('/queue', { delete: [job] }).catch(() => {});
+      post('/interrupt', { prompt_id: job }).catch(() => {});
+    }
+    return;
+  }
+  const prompt = $('prompt').value.trim();
+  if (!prompt) return;
+  setBusy(busy = true);
+  say(text.prepare);
+  try {
+    const url = await run(prompt);
+    say(url ? '' : text.cancelled);
+    if (url) showResult(url, prompt);
+  } catch (error) {
+    say(error.message, true);
+  }
+  job = null;
+  setBusy(busy = false);
+};
+$('prompt').onkeydown = event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  if (!busy) $('form').requestSubmit();
+};
+$('file').onchange = () => { setPicture($('file').files[0]); $('file').value = ''; };
+$('remove').onclick = () => { picture = null; showPicture(); };
+document.onpaste = event => {
+  const file = [...event.clipboardData.files].find(f => f.type.startsWith('image/'));
+  if (file) { event.preventDefault(); setPicture(file); }
+};
+document.ondragover = event => { event.preventDefault(); $('drop').classList.add('over'); };
+document.ondragleave = () => $('drop').classList.remove('over');
+document.ondrop = event => { event.preventDefault(); $('drop').classList.remove('over'); setPicture(event.dataTransfer.files[0]); };
+
+showPicture();
+setBusy(false);
+listen();
+</script>
+</body>
+</html>
+EOF
+}
+
+start_comfyui() {
+    status "5/5 Starting ComfyUI"
+    systemctl restart comfyui   # not enabled on its own: at boot it has to wait for the checks above
     for _ in $(seq 120); do
-        curl -fsS -o /dev/null http://127.0.0.1:8188/ 2>/dev/null && break
+        curl -fsS -o /dev/null http://127.0.0.1:8188/simple 2>/dev/null && break
         sleep 2
     done
-    curl -fsS -o /dev/null http://127.0.0.1:8188/ || fail "ComfyUI does not start (details: journalctl -u comfyui)"
-    status "READY: $gpu"
+    curl -fsS -o /dev/null http://127.0.0.1:8188/simple || fail "ComfyUI does not start (details: journalctl -u comfyui)"
+    status "READY: $GPU"
 }
 
 # Finish a package installation that was cut off, for example because the PC was switched off. Another one may be running.
@@ -199,6 +516,8 @@ done
 install_kernel
 install_gpu_runtime
 install_comfyui
+test_gpu
+install_simple_page
 start_comfyui
 '@
 }
@@ -539,10 +858,30 @@ function Get-ServerName([string] $VMName, [string] $Address) {
     return $Address
 }
 
-function Get-SetupStatus([string] $Address, [string] $KeyFile) {
+# Runs a command in the VM with $Text as its input and returns the first line of the output.
+function Invoke-Guest([string] $Address, [string] $KeyFile, [string] $Command, [string] $Text) {
     $ErrorActionPreference = 'SilentlyContinue'     # Windows PowerShell treats any message from ssh as an error
-    ssh.exe -i $KeyFile -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR `
-        "ai@$Address" cat /run/ai-server/status 2>$null | Select-Object -First 1
+    $Text | ssh.exe -i $KeyFile -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL `
+        -o LogLevel=ERROR "ai@$Address" $Command 2>$null | Select-Object -First 1
+}
+
+# Brings the Ubuntu part of an existing VM up to date with this script.
+function Update-GuestSetup([string] $VMName, [string] $KeyFile) {
+    Write-Step 'Updating the setup inside the VM'
+    $script = (Get-GuestSetupScript) -replace "`r" -replace '\s*$', "`n"
+    $bytes = [Text.Encoding]::UTF8.GetBytes($script)
+    $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLower()
+    # The checksum also keeps out an incomplete transfer. "Restart" because the old version may already be running.
+    $command = "base64 -di > /tmp/setup && echo '$hash  /tmp/setup' | sha256sum -c --quiet && " +
+        'sudo install -m 755 /tmp/setup /usr/local/sbin/ai-server-setup && sudo rm -f /run/ai-server/status && ' +
+        'sudo systemctl restart --no-block ai-server-setup && echo updated'
+    $deadline = (Get-Date).AddMinutes(5)
+    while ((Get-Date) -lt $deadline) {
+        $address = Get-VMAddress $VMName
+        if ($address -and (Invoke-Guest $address $KeyFile $command ([Convert]::ToBase64String($bytes))) -eq 'updated') { return }
+        Start-Sleep -Seconds 5
+    }
+    throw "The VM cannot be reached with the SSH key $KeyFile. Look at its screen: vmconnect.exe localhost $VMName"
 }
 
 # Shows the progress inside the VM until it is ready and returns its address and the last status.
@@ -553,7 +892,7 @@ function Wait-AiServer([string] $VMName, [string] $KeyFile) {
     $deadline = (Get-Date).AddHours(2)
     while ((Get-Date) -lt $deadline) {
         $address = Get-VMAddress $VMName
-        $status = if ($address) { Get-SetupStatus $address $KeyFile }
+        $status = if ($address) { Invoke-Guest $address $KeyFile 'cat /run/ai-server/status' }
         if ($status -and $status -ne $shown) {
             Write-Host "    $(Get-Date -Format HH:mm)  $status"
             $shown = $status
@@ -575,12 +914,13 @@ function Install-AiServer {
         $gpu = Find-ArcGpu $GpuName
         $keyFile = Join-Path $HOME ".ssh\$VMName"
         $password = $null
+        $isUpdate = [bool] (Get-VM -Name $VMName -ErrorAction SilentlyContinue)
 
-        if (Get-VM -Name $VMName -ErrorAction SilentlyContinue) {
+        if ($isUpdate) {
             $disks = @(Get-VMHardDiskDrive -VMName $VMName)
             $driverDisk = ($disks | Where-Object { $_.Path -like '*\gpu-driver.vhdx' }).Path
             if (-not $driverDisk) { throw "There is already a VM called '$VMName' that was not created by this script. Choose another -VMName." }
-            Write-Host "The VM '$VMName' already exists. It will be restarted with the current driver of the $($gpu.Name)."
+            Write-Host "The VM '$VMName' already exists. It will be restarted and updated, with the current driver of the $($gpu.Name)."
             if (-not $Yes) { Read-Host 'Press Enter to continue, Ctrl+C to cancel' | Out-Null }
             Stop-VM -Name $VMName -Force
             Update-DriverDisk $driverDisk $gpu
@@ -603,7 +943,7 @@ function Install-AiServer {
             Write-Host ''
             Write-Host "  GPU      $($gpu.Name), driver $($gpu.DriverVersion) (Windows keeps using it as well)"
             Write-Host "  VM       $VMName with Ubuntu 24.04, $CpuCount CPUs, $MemoryGB GB RAM, network '$SwitchName'"
-            Write-Host "  Folder   $Path (needs about 25 GB, grows up to $DiskGB GB)"
+            Write-Host "  Folder   $Path (needs about 40 GB, grows up to $DiskGB GB)"
             Write-Host ''
             if (-not $Yes) {
                 $answer = Read-Host 'Press Enter to start, type another folder to use that one, or press Ctrl+C to cancel'
@@ -618,6 +958,7 @@ function Install-AiServer {
         }
 
         Start-VM -Name $VMName
+        if ($isUpdate) { Update-GuestSetup $VMName $keyFile }
         $result = Wait-AiServer $VMName $keyFile
 
         # The first-boot settings contain the password and are no longer needed.
@@ -631,8 +972,12 @@ function Install-AiServer {
         $server = Get-ServerName $VMName $result.Address
         Write-Host ''
         if ($result.Status -like 'READY*') {
-            Write-Host "Done, ComfyUI is running on the $($result.Status -replace '^READY: ')" -ForegroundColor Green
-            Write-Host "  Browser    http://${server}:8188"
+            # A shortcut for all users, because "as Administrator" can mean a different user.
+            $shortcut = "$env:PUBLIC\Desktop\AI Images.url"
+            Set-Content -LiteralPath $shortcut "[InternetShortcut]`r`nURL=http://${server}:8188/simple" -ErrorAction Continue
+            Write-Host "Done, the AI server is running on the $($result.Status -replace '^READY: ')" -ForegroundColor Green
+            Write-Host "  AI Images  http://${server}:8188/simple (also on your desktop: AI Images)" -ForegroundColor Green
+            Write-Host "  ComfyUI    http://${server}:8188"
         } else {
             Write-Host 'The VM is running, but the setup inside stopped (see the FAILED line above).' -ForegroundColor Red
             Write-Host '  After fixing the cause, run the same command again. It continues where it stopped.'
