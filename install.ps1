@@ -40,7 +40,7 @@ mkdir -p "$DONE" /run/ai-server
 
 status() { echo "$*" | tee /run/ai-server/status; }
 fail() { trap - ERR; status "FAILED: $*"; exit 1; }
-unexpected() { fail "line $1: ${2%%$'\n'*} (details: journalctl -u ai-server-setup)"; }
+unexpected() { fail "line $1: ${2%%$'\n'*} (details: sudo journalctl -u ai-server-setup)"; }
 trap 'unexpected "$LINENO" "$BASH_COMMAND"' ERR
 apt_get() { apt-get -y -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 "$@"; }
 
@@ -153,7 +153,7 @@ python3 -m venv venv
 venv/bin/pip install $TORCH --index-url https://download.pytorch.org/whl/xpu
 venv/bin/pip install -r requirements.txt -r manager_requirements.txt
 EOF
-        fail "PyTorch or ComfyUI could not be installed (details: journalctl -u ai-server-setup)"
+        fail "PyTorch or ComfyUI could not be installed (details: sudo journalctl -u ai-server-setup)"
     cat > /etc/systemd/system/comfyui.service <<EOF
 [Unit]
 Description=ComfyUI
@@ -181,7 +181,7 @@ g = a.to("xpu")
 assert torch.allclose((g @ g).cpu(), a @ a, atol=0.01), "The GPU returns wrong results"
 print(torch.xpu.get_device_name(0))
 EOF
-    ) || fail "PyTorch cannot use the GPU (details: journalctl -u ai-server-setup)"
+    ) || fail "PyTorch cannot use the GPU (details: sudo journalctl -u ai-server-setup)"
 }
 
 # The image model of the simple page: FLUX.2 [klein] 4B, Apache 2.0 license.
@@ -508,7 +508,7 @@ start_comfyui() {
         curl -fsS -o /dev/null http://127.0.0.1:8188/simple 2>/dev/null && break
         sleep 2
     done
-    curl -fsS -o /dev/null http://127.0.0.1:8188/simple || fail "ComfyUI does not start (details: journalctl -u comfyui)"
+    curl -fsS -o /dev/null http://127.0.0.1:8188/simple || fail "ComfyUI does not start (details: sudo journalctl -u comfyui)"
     status "READY: $GPU"
 }
 

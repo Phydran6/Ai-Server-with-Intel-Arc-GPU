@@ -175,7 +175,7 @@ jobs:
           $said = Get-Content -Raw "$env:RUNNER_TEMP\run2.log"
           $files = (In-VM 'sudo mount -o ro LABEL=WSLGPU /mnt; ls /mnt/lib /mnt/drivers; sudo umount /mnt') -join ' '; $files
           Check 'the same VM was restarted' ($said -like '*already exists*' -and $said -like '*FAILED: Windows gave this VM no GPU*' -and $said -notlike '*ERROR:*')
-          $setup = In-VM 'grep -c install_simple_page /usr/local/sbin/ai-server-setup; stat -c %a%U /usr/local/sbin/ai-server-setup; bash -n /usr/local/sbin/ai-server-setup && echo fine; journalctl -u ai-server-setup -b --no-pager | tail -15'; $setup
+          $setup = In-VM 'grep -c install_simple_page /usr/local/sbin/ai-server-setup; stat -c %a%U /usr/local/sbin/ai-server-setup; bash -n /usr/local/sbin/ai-server-setup && echo fine; sudo journalctl -u ai-server-setup -b --no-pager | tail -15'; $setup
           Check 'current setup is in the VM' ($setup[0] -eq '2' -and $setup[1] -eq '755root' -and $setup[2] -eq 'fine')
           Check 'the current setup has run' ($said -like '*2/5 Checking the GPU*' -or ($setup -join ' ') -like '*2/5 Checking the GPU*')
           Check 'new driver folder replaced the old one' ($files -match 'basicrender' -and $files -notmatch 'basicdisplay')

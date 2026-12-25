@@ -160,10 +160,10 @@ Connect-VMNetworkAdapter -VMName ai-server -SwitchName LAN
 
 ```powershell
 # Installation and GPU check
-ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net journalctl -fu ai-server-setup
+ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net sudo journalctl -fu ai-server-setup
 
 # ComfyUI
-ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net journalctl -fu comfyui
+ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net sudo journalctl -fu comfyui
 
 # The VM's screen
 vmconnect.exe localhost ai-server
