@@ -222,9 +222,12 @@ from server import PromptServer
 NODE_CLASS_MAPPINGS = {}
 
 
-@PromptServer.instance.routes.get("/simple")
 async def simple(request):
     return web.FileResponse(Path(__file__).with_name("page.html"), headers={"Cache-Control": "no-cache"})
+
+
+# Not with "routes" like ComfyUI's own API, which is going to be available below /api only.
+PromptServer.instance.app.router.add_get("/simple", simple)
 EOF
     cat > "$dir/page.html" <<'EOF'
 <!DOCTYPE html>
@@ -397,13 +400,13 @@ async function run(prompt) {
     data.append('image', picture.blob, client + '.png');
     data.append('subfolder', 'simple');
     data.append('overwrite', 'true');
-    const saved = await api('/upload/image', { method: 'POST', body: data });
+    const saved = await api('/api/upload/image', { method: 'POST', body: data });
     image = saved.subfolder + '/' + saved.name;
   }
-  job = (await post('/prompt', { prompt: workflow(prompt, image), client_id: client })).prompt_id;
+  job = (await post('/api/prompt', { prompt: workflow(prompt, image), client_id: client })).prompt_id;
   for (;;) {
     await new Promise(done => setTimeout(done, 1000));
-    const queue = await api('/queue'), result = (await api('/history/' + job))[job];
+    const queue = await api('/api/queue'), result = (await api('/api/history/' + job))[job];
     if (!result) {
       if ([...queue.queue_running, ...queue.queue_pending].some(entry => entry[1] === job)) continue;
       return null;                    // taken off the queue, or ComfyUI was restarted
@@ -411,7 +414,8 @@ async function run(prompt) {
     const problem = result.status?.messages?.find(([kind]) => kind === 'execution_error' || kind === 'execution_interrupted');
     if (problem?.[0] === 'execution_interrupted') return null;
     if (problem) throw new Error(text.failed + problem[1].exception_message);
-    return '/view?' + new URLSearchParams(result.outputs.save.images[0]);
+    const { filename, subfolder, type } = result.outputs.save.images[0];
+    return '/api/view?' + new URLSearchParams({ filename, subfolder, type });
   }
 }
 
@@ -436,7 +440,7 @@ function showResult(url, prompt) {
 
 // Only shows the progress. Whether the image is done is asked separately, so a lost connection does no harm.
 function listen() {
-  const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?clientId=${client}`);
+  const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws?clientId=${client}`);
   socket.onmessage = ({ data }) => {
     if (typeof data !== 'string' || !job) return;
     const event = JSON.parse(data);
@@ -454,8 +458,8 @@ $('form').onsubmit = async event => {
   event.preventDefault();
   if (busy) {
     if (job) {
-      post('/queue', { delete: [job] }).catch(() => {});
-      post('/interrupt', { prompt_id: job }).catch(() => {});
+      post('/api/queue', { delete: [job] }).catch(() => {});
+      post('/api/interrupt', { prompt_id: job }).catch(() => {});
     }
     return;
   }
