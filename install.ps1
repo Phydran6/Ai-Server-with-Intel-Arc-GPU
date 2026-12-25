@@ -620,8 +620,9 @@ function Install-AiServer {
         # The first-boot settings contain the password and are no longer needed.
         $seed = Get-VMHardDiskDrive -VMName $VMName | Where-Object { $_.Path -like '*\seed.vhdx' }
         if ($seed) {
+            $seedFile = $seed.Path      # Hyper-V empties $seed when the disk is removed
             $seed | Remove-VMHardDiskDrive -ErrorAction Continue
-            Remove-Item $seed.Path -ErrorAction Continue
+            Remove-Item $seedFile -ErrorAction Continue
         }
 
         $server = Get-ServerName $VMName $result.Address

@@ -11,42 +11,12 @@ defaults:
     shell: powershell
 jobs:
   windows-11:
-    name: Real Windows 11, first step only (cannot restart)
+    name: Windows 11 (ARM), up to starting the VM
     runs-on: windows-11-arm
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - name: Run the one-liner
-        run: |
-          $ErrorActionPreference = 'Continue'     # GitHub sets Stop, a normal PC does not
-          Get-CimInstance Win32_OperatingSystem | Format-List Caption, BuildNumber, OperatingSystemSKU
-          dism.exe /Online /Get-Features | Select-String 'Hyper-V' -Context 0, 1
-          Get-Service vmms -ErrorAction SilentlyContinue
-          function global:Read-Host { '' }
-          irm $env:INSTALLER | iex
-          exit 0
-
-  hyper-v:
-    name: Hyper-V on Windows Server, everything but the GPU
-    runs-on: windows-2025
-    timeout-minutes: 60
-    steps:
-      - name: What this machine has
-        run: |
-          $ErrorActionPreference = 'Continue'
-          "PowerShell $($PSVersionTable.PSVersion)"
-          Get-CimInstance Win32_OperatingSystem | Format-List Caption, BuildNumber
-          Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent, TotalPhysicalMemory, NumberOfLogicalProcessors, Model
-          Get-CimInstance Win32_Processor | Format-List Name, VirtualizationFirmwareEnabled, VMMonitorModeExtensions
-          Get-Service vmms, vmcompute, hns, SharedAccess -ErrorAction SilentlyContinue | Format-Table -AutoSize
-          Get-WindowsFeature Hyper-V*, DHCP | Format-Table Name, InstallState
-          Get-VMSwitch | Format-Table Name, Id, SwitchType
-          'Shareable GPUs:'; Get-VMHostPartitionableGpu
-          Get-Volume | Format-Table DriveLetter, FileSystemType, DriveType, SizeRemaining, Size
-          Get-Command ssh.exe, ssh-keygen.exe, curl.exe, wsl.exe -All -ErrorAction SilentlyContinue | Format-Table Source
-          "$env:SystemRoot\System32\lxss\lib", "$env:ProgramFiles\WSL\lib" | ForEach-Object { "$_ : $(Test-Path $_\libdxcore.so)" }
-          exit 0
-
-      - name: Prepare the stand-ins for the GPU
+      - &standins
+        name: Prepare the stand-ins for the GPU
         run: |
           Set-Content "$env:RUNNER_TEMP\standins.ps1" @'
           $ErrorActionPreference = 'Continue'     # GitHub sets Stop, a normal PC does not
@@ -80,7 +50,7 @@ jobs:
               ssh.exe -i "$HOME\.ssh\ai-server" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR "ai@$ip" $Command
           }
           function global:Install {
-              $script = irm $env:INSTALLER
+              $script = $null; while (-not $script) { try { $script = irm $env:INSTALLER } catch { "$_"; Start-Sleep 10 } }     # GitHub is overloaded at times
               if (Test-Path "$env:RUNNER_TEMP\switch") { & ([scriptblock]::Create($script)) -SwitchName CI } else { $script | iex }
           }
           $global:Wrong = 0
@@ -93,6 +63,44 @@ jobs:
           $data = New-Object byte[] 4096
           while (($n = $pipe.Read($data, 0, 4096)) -gt 0) { $log.Write($data, 0, $n); $log.Flush() }
           '@
+
+      - name: Run the one-liner
+        timeout-minutes: 12
+        run: |
+          . "$env:RUNNER_TEMP\standins.ps1"
+          CimCmdlets\Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent, SystemType
+          function global:Start-VM { throw 'TEST ENDS HERE: an ARM machine cannot run this VM' }
+          Get-VMSwitch | Format-Table Name, Id, SwitchType
+          Install 6>&1 | Tee-Object "$env:RUNNER_TEMP\run1.log"
+          $said = Get-Content -Raw "$env:RUNNER_TEMP\run1.log"
+          $disks = (Get-VMHardDiskDrive ai-server).Path; $disks | Get-VHD | Format-Table Path, VhdType, Size, FileSize
+          Check 'got as far as starting the VM' ($said -like '*ERROR: TEST ENDS HERE*')
+          Check 'VM has its three disks' ($disks.Count -eq 3)
+          if ($Wrong) { throw "$Wrong wrong" }
+          exit 0
+
+  hyper-v:
+    name: Hyper-V on Windows Server, everything but the GPU
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: What this machine has
+        run: |
+          $ErrorActionPreference = 'Continue'
+          "PowerShell $($PSVersionTable.PSVersion)"
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, BuildNumber
+          Get-CimInstance Win32_ComputerSystem | Format-List HypervisorPresent, TotalPhysicalMemory, NumberOfLogicalProcessors, Model
+          Get-CimInstance Win32_Processor | Format-List Name, VirtualizationFirmwareEnabled, VMMonitorModeExtensions
+          Get-Service vmms, vmcompute, hns, SharedAccess -ErrorAction SilentlyContinue | Format-Table -AutoSize
+          Get-WindowsFeature Hyper-V*, DHCP | Format-Table Name, InstallState
+          Get-VMSwitch | Format-Table Name, Id, SwitchType
+          'Shareable GPUs:'; Get-VMHostPartitionableGpu
+          Get-Volume | Format-Table DriveLetter, FileSystemType, DriveType, SizeRemaining, Size
+          Get-Command ssh.exe, ssh-keygen.exe, curl.exe, wsl.exe -All -ErrorAction SilentlyContinue | Format-Table Source
+          "$env:SystemRoot\System32\lxss\lib", "$env:ProgramFiles\WSL\lib" | ForEach-Object { "$_ : $(Test-Path $_\libdxcore.so)" }
+          exit 0
+
+      - *standins
 
       - name: Create the Default Switch, which Windows Server lacks
         run: |
@@ -141,12 +149,12 @@ jobs:
           Get-VMFirmware ai-server | Format-List SecureBoot, BootOrder
           $disks = (Get-VMHardDiskDrive ai-server).Path; $disks
           Get-ChildItem (Split-Path $disks[0]) | Format-Table Name, Length
-          In-VM 'uname -r; cat /run/ai-server/status; lsmod | grep -E "dxgkrnl|hv_"; ls -l /dev/dxg; lspci -n; sudo dmesg | grep -i dxg | tail -5; systemctl is-active hv-kvp-daemon; lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT; df -h /; free -m; sudo mount -o ro LABEL=WSLGPU /mnt && ls /mnt/lib /mnt/drivers/*; sudo umount /mnt; systemctl --failed --no-legend; hostname'
+          In-VM 'uname -r; cat /run/ai-server/status; lsmod | grep dxgkrnl; ls -l /dev/dxg; lspci -n; sudo dmesg | grep -i dxg | tail -5; systemctl is-active hv-kvp-daemon; lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT; df -h /; free -m; sudo mount -o ro LABEL=WSLGPU /mnt && ls /mnt/lib /mnt/drivers/*; sudo umount /mnt; systemctl --failed --no-legend; hostname'
           $status = In-VM 'cat /run/ai-server/status'
           Check 'the installer reports what is expected without a GPU' ($said -like '*FAILED: Windows gave this VM no GPU*' -and $said -notlike '*ERROR:*')
           Check 'kernel is the Azure one' ((In-VM 'uname -r') -like '*-azure')
           Check 'GPU module is loaded' ((In-VM 'lsmod') -match '^dxgkrnl')
-          Check 'driver disk readable in Linux' (((In-VM 'sudo mount -o ro LABEL=WSLGPU /mnt; ls /mnt/lib /mnt/drivers; sudo umount /mnt') -join ' ') -match 'libdxcore\.so.*basicdisplay')
+          Check 'driver disk readable in Linux' (((In-VM 'sudo mount -o ro LABEL=WSLGPU /mnt; ls /mnt/lib /mnt/drivers; sudo umount /mnt') -join ' ') -match 'basicdisplay.*libdxcore\.so')
           Check 'first-boot disk is gone' ($disks.Count -eq 2 -and -not (Test-Path "$(Split-Path $disks[0])\seed.vhdx"))
           Check 'temporary files are gone' (-not (Get-ChildItem (Split-Path $disks[0]) -File | Where-Object Extension -ne '.vhdx'))
           if ($Wrong) { throw "$Wrong wrong" }
