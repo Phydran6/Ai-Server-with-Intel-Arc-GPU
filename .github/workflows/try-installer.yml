@@ -71,12 +71,16 @@ jobs:
           $env:WSL_UTF8 = 1
           (Get-Item C:\Windows\System32\wsl.exe).VersionInfo.ProductVersion
           dism.exe /Online /Get-Features | Select-String 'Subsystem|VirtualMachinePlatform' -Context 0, 1
-          foreach ($try in '--install --no-distribution', '--install --no-distribution --web-download', '--update --web-download', '--update') {
-              $p = Start-Process wsl.exe $try -NoNewWindow -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt; $null = $p.Handle
-              $ended = $p.WaitForExit(100000); if (-not $ended) { $p.Kill() }
-              "=== wsl $try : ended=$ended code=$($p.ExitCode) libraries=$(Test-Path "$env:ProgramFiles\WSL\lib\libdxcore.so")"
-              (Get-Content out.txt, err.txt | Where-Object { $_.Trim() }) -join ' | '
-              if (Test-Path "$env:ProgramFiles\WSL\lib\libdxcore.so") { break }
+          Get-Command winget.exe -ErrorAction SilentlyContinue | Format-Table Source, Version
+          foreach ($try in 'winget.exe install --id Microsoft.WSL --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity', 'wsl.exe --install --no-launch', 'wsl.exe --install') {
+              $exe, $arguments = $try -split ' ', 2
+              try {
+                  $p = Start-Process $exe $arguments -NoNewWindow -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt -ErrorAction Stop; $null = $p.Handle
+                  $ended = $p.WaitForExit(140000); if (-not $ended) { $p.Kill() }
+                  "=== $try : ended=$ended code=$($p.ExitCode) libraries=$(Test-Path "$env:ProgramFiles\WSL\lib\libdxcore.so")"
+                  ((Get-Content out.txt, err.txt | Where-Object { $_.Trim().Length -gt 3 }) | Select-Object -Last 15) -join ' | '
+              } catch { "=== $try : $_" }
+              if (Test-Path "$env:ProgramFiles\WSL\lib\libdxcore.so") { Get-ChildItem "$env:ProgramFiles\WSL\lib" | Format-Table Name, Length; break }
           }
           exit 0
 
