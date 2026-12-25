@@ -489,6 +489,7 @@ function New-AiServerVM([string] $Folder, [string] $KeyFile, [string] $Password,
     if (Test-Path $disk) { throw "$disk already exists. Delete it if you no longer need it, or choose another folder." }
     New-Item -ItemType Directory -Force $Folder | Out-Null
     try {
+        Get-WslLibFolder | Out-Null     # before the download, because it may ask for a restart
         New-UbuntuDisk $disk $DiskGB
         Update-DriverDisk $driverDisk $Gpu
         # Not Get-Content: Windows PowerShell attaches extra properties to its strings, which would end up in the JSON.

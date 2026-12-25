@@ -64,6 +64,22 @@ jobs:
           while (($n = $pipe.Read($data, 0, 4096)) -gt 0) { $log.Write($data, 0, $n); $log.Flush() }
           '@
 
+      - name: Which command installs WSL?
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $env:WSL_UTF8 = 1
+          (Get-Item C:\Windows\System32\wsl.exe).VersionInfo.ProductVersion
+          dism.exe /Online /Get-Features | Select-String 'Subsystem|VirtualMachinePlatform' -Context 0, 1
+          foreach ($try in '--install --no-distribution', '--install --no-distribution --web-download', '--update --web-download', '--update') {
+              $p = Start-Process wsl.exe $try -NoNewWindow -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt; $null = $p.Handle
+              $ended = $p.WaitForExit(100000); if (-not $ended) { $p.Kill() }
+              "=== wsl $try : ended=$ended code=$($p.ExitCode) libraries=$(Test-Path "$env:ProgramFiles\WSL\lib\libdxcore.so")"
+              (Get-Content out.txt, err.txt | Where-Object { $_.Trim() }) -join ' | '
+              if (Test-Path "$env:ProgramFiles\WSL\lib\libdxcore.so") { break }
+          }
+          exit 0
+
       - name: Run the one-liner
         timeout-minutes: 12
         run: |
