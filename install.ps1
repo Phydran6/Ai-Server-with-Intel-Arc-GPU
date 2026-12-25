@@ -103,7 +103,7 @@ install_kernel() {
     [[ $(uname -r) == *-azure ]] && modinfo dxgkrnl >/dev/null 2>&1 && return
     [ ! -e "$DONE/kernel" ] || fail "The VM did not start the Azure kernel with the GPU module (running: $(uname -r))"
 
-    status "1/6 Installing the Hyper-V kernel and the GPU module"
+    status "1/7 Installing the Hyper-V kernel and the GPU module"
     # Right after the first boot the network or the package lists can still be busy.
     for _ in 1 2 3 4 5 6; do
         if apt_get update -o APT::Update::Error-Mode=any; then break; fi
@@ -112,13 +112,13 @@ install_kernel() {
     apt_get install linux-azure-lts-24.04 dkms gcc make
     install_dxgkrnl "$(linux-version list | grep -- '-azure$' | linux-version sort | tail -n 1)"
     touch "$DONE/kernel"
-    status "1/6 Restarting the VM with the new kernel"
+    status "1/7 Restarting the VM with the new kernel"
     systemctl reboot
     exit 0
 }
 
 install_gpu_runtime() {
-    status "2/6 Checking the GPU"
+    status "2/7 Checking the GPU"
     modprobe dxgkrnl
     # /dev/dxg also exists without a GPU, so look for the virtual GPU itself: Microsoft (1414), device 008e.
     [ -n "$(lspci -n -d 1414:008e)" ] ||
@@ -132,7 +132,7 @@ install_gpu_runtime() {
     ldconfig
 
     if [ ! -e "$DONE/gpu-runtime" ]; then
-        status "2/6 Installing Intel's GPU runtime"
+        status "2/7 Installing Intel's GPU runtime"
         add-apt-repository -y ppa:kobuk-team/intel-graphics
         apt_get install libze-intel-gpu1 intel-opencl-icd clinfo
         touch "$DONE/gpu-runtime"
@@ -141,9 +141,22 @@ install_gpu_runtime() {
         fail "Intel's runtime cannot use the GPU. Run the installer on the PC again to refresh the driver files."
 }
 
+# While a video is being prepared, two large models are in memory at the same time. That is too much for 16 GB of RAM.
+add_swap() {
+    if [ ! -e /swapfile ]; then
+        rm -f /swapfile.part
+        fallocate -l 16G /swapfile.part
+        chmod 600 /swapfile.part
+        mkswap /swapfile.part
+        mv /swapfile.part /swapfile
+    fi
+    grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    [[ $(swapon --show=NAME --noheadings) == */swapfile* ]] || swapon /swapfile
+}
+
 install_comfyui() {
     [ ! -e "$DONE/comfyui" ] || return 0
-    status "3/6 Installing PyTorch and ComfyUI (large download)"
+    status "3/7 Installing PyTorch and ComfyUI (large download)"
     apt_get install python3-venv git
     runuser -u "$APP_USER" -- env HOME="/home/$APP_USER" TORCH="$TORCH" bash -euo pipefail <<'EOF' ||
 export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_PROGRESS_BAR=off PIP_RETRIES=10
@@ -177,7 +190,7 @@ EOF
 }
 
 test_gpu() {
-    status "4/6 Testing PyTorch on the GPU"
+    status "4/7 Testing PyTorch on the GPU"
     GPU=$(runuser -u "$APP_USER" -- "$COMFYUI/venv/bin/python" - <<'EOF'
 import torch
 assert torch.xpu.is_available(), "PyTorch does not see the GPU"
@@ -210,7 +223,7 @@ download_model() {
 install_simple_page() {
     local dir=$COMFYUI/custom_nodes/ai-server-simple
     local klein=Comfy-Org/Flux-2-Klein-4B/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files
-    local models=$COMFYUI/models label="5/6 Downloading the image model (12.5 GB)"
+    local models=$COMFYUI/models label="5/7 Downloading the image model (12.5 GB)"
     download_model "$label" "$models/vae/flux2-vae.safetensors" \
         868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3 "$klein/vae/flux2-vae.safetensors"
     download_model "$label" "$models/diffusion_models/flux-2-klein-4b-fp8.safetensors" \
@@ -330,7 +343,7 @@ form, article { background: var(--card); border: 1px solid var(--line); border-r
 #drop.over, #drop:focus-within { border-color: var(--blue); }
 #drop b { display: block; color: CanvasText; font-size: 19px; }
 #drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-img { display: block; max-width: 100%; border-radius: 8px; }
+img, video { display: block; max-width: 100%; border-radius: 8px; }
 #preview { max-height: 380px; }
 textarea { width: 100%; margin: 12px 0; padding: 12px; font: inherit; color: inherit; background: var(--page);
            border: 1px solid var(--line); border-radius: 10px; resize: vertical; }
@@ -342,6 +355,7 @@ progress { width: 100%; margin-top: 14px; accent-color: var(--blue); }
 #message { margin: 6px 0 0; color: var(--soft); }
 #message.error { color: var(--red); }
 article p { margin: 12px 0; overflow-wrap: anywhere; }
+article p.hint { margin-bottom: 0; color: var(--soft); font-size: 15px; }
 </style>
 </head>
 <body>
@@ -368,6 +382,8 @@ const german = {
   create: 'Was soll auf dem Bild sein? Zum Beispiel: Ein Fuchs im Schnee, Foto', go: 'Los', cancel: 'Abbrechen',
   prepare: 'Wird vorbereitet \u2026 (beim ersten Bild dauert das l\u00e4nger)', step: 'Schritt', finish: 'Fast fertig \u2026',
   save: 'Speichern', more: 'Weiter bearbeiten', cancelled: 'Abgebrochen.', unreadable: 'Diese Datei ist kein Bild, das der Browser lesen kann.',
+  film: 'Video daraus machen', move: 'Was soll sich bewegen? Zum Beispiel: Schnee f\u00e4llt, das Rentier trinkt aus der Tasse',
+  prepareFilm: 'Video wird vorbereitet \u2026 (das dauert einige Minuten)', noFilm: 'Videos gibt es nur aus Bildern, die hier ohne Foto erzeugt wurden.',
   offline: 'Der Server antwortet nicht. L\u00e4uft die VM?', failed: 'Das hat nicht geklappt: '
 };
 const english = {
@@ -376,19 +392,24 @@ const english = {
   create: 'What should be in the image? For example: A fox in the snow, photo', go: 'Go', cancel: 'Cancel',
   prepare: 'Getting ready \u2026 (the first image takes longer)', step: 'Step', finish: 'Almost done \u2026',
   save: 'Save', more: 'Keep editing', cancelled: 'Cancelled.', unreadable: 'This file is not an image the browser can read.',
+  film: 'Make a video', move: 'What should move? For example: Snow is falling, the reindeer drinks from the cup',
+  prepareFilm: 'Getting the video ready \u2026 (this takes a few minutes)', noFilm: 'Videos can only be made from images that were created here without a photo.',
   offline: 'The server does not answer. Is the VM running?', failed: 'That did not work: '
 };
 const isGerman = navigator.language.startsWith('de'), text = isGerman ? german : english;
 const $ = id => document.getElementById(id);
+const videoModel = 'Wan2_2-TI2V-5B-Turbo_fp16.safetensors';
 const client = 'simple-' + Math.random().toString(36).slice(2);
-let picture = null, job = null;       // picture: { blob, width, height } or null; job: ID of the running image or null
+let picture = null, job = null;       // picture: { blob, width, height, created } or null; job: ID of the running image or null
+let filming = false, canFilm = false; // filming: the next result is a video of the picture; canFilm: the video model is there
 
 document.documentElement.lang = isGerman ? 'de' : 'en';
 document.title = text.title;
 for (const element of document.querySelectorAll('[data-text]')) element.textContent = text[element.dataset.text];
 
 // The model works best at about one megapixel, with sides that are multiples of 16.
-async function setPicture(file) {
+// "created" tells the images made here from photos, which are not turned into videos.
+async function setPicture(file, created = false, film = false) {
   if (!file) return;
   const image = new Image(), url = URL.createObjectURL(file);
   try {
@@ -404,7 +425,8 @@ async function setPicture(file) {
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise(done => canvas.toBlob(done, 'image/png'));
-    picture = { blob, width: canvas.width, height: canvas.height };
+    picture = { blob, width: canvas.width, height: canvas.height, created };
+    filming = film && created;
     say('');
   } catch {
     say(text.unreadable, true);
@@ -419,7 +441,7 @@ function showPicture() {
   $('preview').hidden = $('remove').hidden = !picture;
   $('empty').hidden = !!picture;
   if (picture) $('preview').src = URL.createObjectURL(picture.blob); else $('preview').removeAttribute('src');
-  $('prompt').placeholder = picture ? text.edit : text.create;
+  $('prompt').placeholder = filming ? text.move : picture ? text.edit : text.create;
 }
 
 function say(message, isError = false) {
@@ -473,6 +495,31 @@ function workflow(prompt, image) {
   return nodes;
 }
 
+// ComfyUI's own template "Wan 2.2 5B Video Generation" with the distilled model: 4 steps instead of 20, 5 seconds.
+function videoWorkflow(prompt, image) {
+  const scale = Math.sqrt(1280 * 704 / (picture.width * picture.height));
+  const width = Math.round(picture.width * scale / 32) * 32, height = Math.round(picture.height * scale / 32) * 32;
+  return {
+    model: { class_type: 'UNETLoader', inputs: { unet_name: videoModel, weight_dtype: 'default' } },
+    shift: { class_type: 'ModelSamplingSD3', inputs: { model: ['model', 0], shift: 5 } },
+    clip: { class_type: 'CLIPLoader', inputs: { clip_name: 'umt5_xxl_fp8_e4m3fn_scaled.safetensors', type: 'wan', device: 'default' } },
+    vae: { class_type: 'VAELoader', inputs: { vae_name: 'wan2.2_vae.safetensors' } },
+    image: { class_type: 'LoadImage', inputs: { image } },
+    positive: { class_type: 'CLIPTextEncode', inputs: { clip: ['clip', 0], text: prompt } },
+    negative: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['positive', 0] } },
+    latent: { class_type: 'Wan22ImageToVideoLatent', inputs: { vae: ['vae', 0], width, height, length: 121, batch_size: 1,
+                                                               start_image: ['image', 0] } },
+    sample: { class_type: 'KSampler', inputs: { model: ['shift', 0], positive: ['positive', 0], negative: ['negative', 0],
+                                                latent_image: ['latent', 0], seed: Math.floor(Math.random() * Number.MAX_SAFE_INTEGER),
+                                                steps: 4, cfg: 1, sampler_name: 'lcm', scheduler: 'simple', denoise: 1 } },
+    // In tiles, because the whole video at once would not fit into the memory of the card.
+    decode: { class_type: 'VAEDecodeTiled', inputs: { samples: ['sample', 0], vae: ['vae', 0], tile_size: 512, overlap: 128,
+                                                      temporal_size: 64, temporal_overlap: 8 } },
+    video: { class_type: 'CreateVideo', inputs: { images: ['decode', 0], fps: 24 } },
+    save: { class_type: 'SaveVideo', inputs: { video: ['video', 0], filename_prefix: 'simple/video', format: 'auto', codec: 'auto' } }
+  };
+}
+
 async function run(prompt) {
   let image = null;
   if (picture) {
@@ -483,7 +530,7 @@ async function run(prompt) {
     const saved = await api('/api/upload/image', { method: 'POST', body: data });
     image = saved.subfolder + '/' + saved.name;
   }
-  job = (await post('/api/prompt', { prompt: workflow(prompt, image), client_id: client })).prompt_id;
+  job = (await post('/api/prompt', { prompt: (filming ? videoWorkflow : workflow)(prompt, image), client_id: client })).prompt_id;
   for (;;) {
     await new Promise(done => setTimeout(done, 1000));
     const queue = await api('/api/queue'), result = (await api('/api/history/' + job))[job];
@@ -499,22 +546,42 @@ async function run(prompt) {
   }
 }
 
-function showResult(url, prompt) {
-  const article = document.createElement('article'), image = new Image(), title = document.createElement('p');
-  const save = document.createElement('a'), more = document.createElement('button');
-  image.src = save.href = url;
-  image.alt = title.textContent = prompt;
-  save.className = 'button';
-  save.download = 'ai-image.png';
-  save.textContent = text.save;
-  more.textContent = text.more;
-  more.onclick = async () => {
-    await setPicture(await (await fetch(url)).blob());
+function button(label, onclick) {
+  const element = document.createElement('button');
+  element.textContent = label;
+  element.onclick = onclick;
+  return element;
+}
+
+// kind: 'video', 'created' (image made without a photo) or 'photo' (edited photo)
+function showResult(url, prompt, kind) {
+  const article = document.createElement('article'), title = document.createElement('p'), save = document.createElement('a');
+  const result = document.createElement(kind === 'video' ? 'video' : 'img');
+  const use = async film => {
+    await setPicture(await (await fetch(url)).blob(), kind === 'created', film);
     $('prompt').value = '';
     $('prompt').focus();
     scrollTo({ top: 0, behavior: 'smooth' });
   };
-  article.append(image, title, save, ' ', more);
+  result.src = save.href = url;
+  title.textContent = prompt;
+  save.className = 'button';
+  save.download = kind === 'video' ? 'ai-video.mp4' : 'ai-image.png';
+  save.textContent = text.save;
+  article.append(result, title, save);
+  if (kind === 'video') {
+    Object.assign(result, { controls: true, loop: true, muted: true, autoplay: true });
+  } else {
+    result.alt = prompt;
+    article.append(' ', button(text.more, () => use(false)));
+    if (canFilm && kind === 'created') article.append(' ', button(text.film, () => use(true)));
+    if (canFilm && kind === 'photo') {
+      const hint = document.createElement('p');
+      hint.className = 'hint';
+      hint.textContent = text.noFilm;
+      article.append(hint);
+    }
+  }
   $('results').prepend(article);
 }
 
@@ -545,12 +612,13 @@ $('form').onsubmit = async event => {
   }
   const prompt = $('prompt').value.trim();
   if (!prompt) return;
+  const kind = filming ? 'video' : !picture || picture.created ? 'created' : 'photo';
   setBusy(busy = true);
-  say(text.prepare);
+  say(filming ? text.prepareFilm : text.prepare);
   try {
     const url = await run(prompt);
     say(url ? '' : text.cancelled);
-    if (url) showResult(url, prompt);
+    if (url) showResult(url, prompt, kind);
   } catch (error) {
     say(error.message, true);
   }
@@ -563,7 +631,7 @@ $('prompt').onkeydown = event => {
   if (!busy) $('form').requestSubmit();
 };
 $('file').onchange = () => { setPicture($('file').files[0]); $('file').value = ''; };
-$('remove').onclick = () => { picture = null; showPicture(); };
+$('remove').onclick = () => { picture = null; filming = false; showPicture(); };
 document.onpaste = event => {
   const file = [...event.clipboardData.files].find(f => f.type.startsWith('image/'));
   if (file) { event.preventDefault(); setPicture(file); }
@@ -575,6 +643,7 @@ document.ondrop = event => { event.preventDefault(); $('drop').classList.remove(
 showPicture();
 setBusy(false);
 listen();
+api('/api/models/diffusion_models').then(files => { canFilm = files.includes(videoModel); }).catch(() => {});
 </script>
 </body>
 </html>
@@ -582,7 +651,7 @@ EOF
 }
 
 start_comfyui() {
-    status "5/6 Starting ComfyUI"
+    status "5/7 Starting ComfyUI"
     systemctl restart comfyui   # not enabled on its own: at boot it has to wait for the checks above
     for _ in $(seq 120); do
         curl -fsS -o /dev/null http://127.0.0.1:8188/simple 2>/dev/null && break
@@ -595,9 +664,9 @@ start_comfyui() {
 install_chat() {
     local done="$DONE/chat-$LLAMA_VERSION-$WEBUI_VERSION" archive=llama-$LLAMA_VERSION-bin-ubuntu-sycl-fp16-x64.tar.gz
     local gemma=unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb48e663fd284577b04978a94ffccb261841
-    local label="6/6 Downloading the language model (14 GB)" address answer speed
+    local label="6/7 Downloading the language model (14 GB)" address answer speed
     if [ ! -e "$done" ]; then
-        status "6/6 Installing the AI chat"
+        status "6/7 Installing the AI chat"
         runuser -u "$APP_USER" -- env HOME="/home/$APP_USER" CHAT="$CHAT" ARCHIVE="$archive" SHA256="$LLAMA_SHA256" \
             LLAMA_VERSION="$LLAMA_VERSION" WEBUI_VERSION="$WEBUI_VERSION" bash -euo pipefail <<'EOF' ||
 export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_PROGRESS_BAR=off PIP_RETRIES=10
@@ -627,7 +696,7 @@ EOF
     download_model "$label" "$CHAT/model/mmproj-F16.gguf" \
         418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f "$gemma/mmproj-F16.gguf"
 
-    status "6/6 Starting the AI chat"
+    status "6/7 Starting the AI chat"
     # Reading images is left to the CPU, so that the model itself fits into 16 GB.
     cat > "$CHAT/models.ini" <<EOF
 version = 1
@@ -677,7 +746,7 @@ EOF
     systemctl restart llama open-webui
 
     if [ ! -e "$done" ]; then
-        status "6/6 Testing the language model on the GPU"
+        status "6/7 Testing the language model on the GPU"
         for _ in $(seq 30); do
             curl -fsS -o /dev/null http://127.0.0.1:8081/health 2>/dev/null && break
             sleep 2
@@ -698,24 +767,37 @@ EOF
     fail "Open WebUI does not start (details: sudo journalctl -u open-webui)"
 }
 
-# The images work without the chat, so a problem with the chat must not stop the server.
-add_chat() {
-    rm -f /run/ai-server/chat-problem
+# "Make a video" on the simple page: the distilled version of Wan 2.2 5B (Apache 2.0 license), the largest one that fits
+# into 16 GB as a whole. The page offers it as soon as the model itself is there, so that one comes last.
+install_video() {
+    local models=$COMFYUI/models label="7/7 Downloading the video model (18 GB)"
+    download_model "$label" "$models/vae/wan2.2_vae.safetensors" \
+        e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156 \
+        Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/vae/wan2.2_vae.safetensors
+    download_model "$label" "$models/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" \
+        c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68 \
+        Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/ddc3310a3aea914622253a6ef0f14b114ef62f3d/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors
+    download_model "$label" "$models/diffusion_models/Wan2_2-TI2V-5B-Turbo_fp16.safetensors" \
+        fa70f4f760bd97ed435e2a8206f0b459192d9955cd60414e2815ed0c5d147f16 \
+        Kijai/WanVideo_comfy/resolve/8260d429d19fd7a72304cad059160b95d843913f/Wan22-Turbo/Wan2_2-TI2V-5B-Turbo_fp16.safetensors
+}
+
+# The images work without the chat and the videos, so a problem with one of these must not stop the server.
+MISSING=
+optional() {
+    local name=$1 problem=/run/ai-server/problem
+    rm -f "$problem"
     set +e
     trap - ERR
     (
         set -Ee
-        fail() { trap - ERR; echo "$*" > /run/ai-server/chat-problem; exit 1; }
+        fail() { trap - ERR; echo "$*" > "$problem"; exit 1; }
         trap 'unexpected "$LINENO" "$BASH_COMMAND"' ERR
-        install_chat
+        "$2"
     )
     set -e
-    if [ -e /run/ai-server/chat-problem ]; then
-        systemctl stop llama open-webui 2>/dev/null || true
-        status "READY: $GPU (without the AI chat: $(cat /run/ai-server/chat-problem))"
-    else
-        status "READY: $GPU"
-    fi
+    trap 'unexpected "$LINENO" "$BASH_COMMAND"' ERR
+    [ ! -e "$problem" ] || MISSING+=" (without $name: $(cat "$problem"))"
 }
 
 # Finish a package installation that was cut off, for example because the PC was switched off. Another one may be running.
@@ -725,11 +807,15 @@ for _ in $(seq 30); do
 done
 install_kernel
 install_gpu_runtime
+add_swap
 install_comfyui
 test_gpu
 install_simple_page
 start_comfyui
-add_chat
+optional "the AI chat" install_chat
+[[ $MISSING != *"the AI chat"* ]] || systemctl stop llama open-webui 2>/dev/null || true
+optional "videos" install_video
+status "READY: $GPU$MISSING"
 '@
 }
 
@@ -1156,7 +1242,7 @@ function Install-AiServer {
             Write-Host ''
             Write-Host "  GPU      $($gpu.Name), driver $($gpu.DriverVersion) (Windows keeps using it as well)"
             Write-Host "  VM       $VMName with Ubuntu 24.04, $CpuCount CPUs, $MemoryGB GB RAM, network '$SwitchName'"
-            Write-Host "  Folder   $Path (needs about 60 GB, grows up to $DiskGB GB)"
+            Write-Host "  Folder   $Path (needs about 100 GB, grows up to $DiskGB GB)"
             Write-Host ''
             if (-not $Yes) {
                 $answer = Read-Host 'Press Enter to start, type another folder to use that one, or press Ctrl+C to cancel'

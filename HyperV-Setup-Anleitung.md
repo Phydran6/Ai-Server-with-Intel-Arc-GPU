@@ -21,8 +21,8 @@ Compared to WSL2, the VM is a separate server with its own network address that 
 - Virtualization enabled in the BIOS
 - Intel Arc GPU with the current Intel graphics driver
 - 32GB RAM recommended, half of it is reserved for the VM while it runs
-- 60GB free disk space, more for additional models
-- About 34GB of downloads
+- 100GB free disk space, more for additional models
+- About 52GB of downloads
 
 ## Quick Start
 
@@ -52,7 +52,9 @@ When the script is done, open **AI Images** on your desktop, or `http://ai-serve
 
 The page uses [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) (Apache 2.0 license). The first image takes longer, because the model has to be loaded.
 
-Everything else, such as videos and own workflows, is in ComfyUI itself: `http://ai-server.mshome.net:8188`
+**Make a video** below a result turns it into a video of 5 seconds in 720p: write what should move and press Enter. This takes minutes, not seconds. The button is only there for images that were created on the page without a photo. The model is a fast version of [Wan 2.2 5B](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) (Apache 2.0 license).
+
+Everything else, such as own workflows, is in ComfyUI itself: `http://ai-server.mshome.net:8188`
 
 ### 4. Chat
 
@@ -97,8 +99,10 @@ On Windows:
 Inside the VM:
 
 - installs Ubuntu's Azure kernel, which is made for Hyper-V, and builds Microsoft's GPU module `dxgkrnl` for it
+- adds a 16GB swap file, because preparing a video needs more than 16GB of RAM
 - installs Intel's GPU runtime, PyTorch with XPU support and ComfyUI with its Manager
 - downloads FLUX.2 [klein] 4B (12.5GB) and adds the page `/simple` to ComfyUI
+- downloads the video model Wan 2.2 5B Turbo (18GB)
 - installs Open WebUI and [llama.cpp](https://github.com/ggml-org/llama.cpp) in `~/chat` and downloads Gemma 4 26B (14GB). If that fails, the images still work and the installer names the reason
 - runs the services `comfyui`, `llama` and `open-webui`, which start by themselves
 
@@ -230,7 +234,8 @@ For a VM with another name, download the script and run it with `-VMName`.
 - ✅ Simulated runs with stand-ins for the Hyper-V commands, for example for errors and restarts
 - ✅ Editing an image (768x1360) on the Arc A770: 28 seconds for the first one including loading the models, 7 of them for the 4 steps
 - ✅ The chat with the real model, but on a CPU: questions, a picture, and taking turns with the images
-- ❌ Not tested yet: the chat on an Arc card
+- ✅ Videos with the real model, but on a CPU and smaller
+- ❌ Not tested yet: the chat and videos on an Arc card
 - ❌ Not tested yet: installing WSL on a PC that lacks it. `wsl --install` failed on a Windows 11 test machine; if that happens to you, [install WSL yourself](https://aka.ms/wslinstall) and run the command again
 
 Please open an issue with your result.
