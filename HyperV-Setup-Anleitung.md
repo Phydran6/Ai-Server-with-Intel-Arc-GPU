@@ -208,7 +208,7 @@ For a VM with another name, download the script and run it with `-VMName`.
 
 ## What has been tested
 
-- ✅ Windows 11 Pro with an **Arc A770**: the installer from start to finish, PyTorch calculates correctly on the card inside the VM, ComfyUI starts
+- ✅ Windows 11 Pro with an **Arc A770**: the installer from start to finish, updating the VM to add the simple page, PyTorch calculates correctly on the card inside the VM, ComfyUI starts
 - ✅ The simple page with the real model, but on a CPU: creating an image and editing it, with German prompts
 - ✅ Windows Server 2025 with real Hyper-V, but a pretended GPU: installing, updating a VM from an older version, uninstalling
 - ✅ Windows 11 (an ARM machine): turning off Hyper-V with the uninstaller

@@ -865,8 +865,10 @@ function Get-ServerName([string] $VMName, [string] $Address) {
 # Runs a command in the VM with $Text as its input and returns the first line of the output.
 function Invoke-Guest([string] $Address, [string] $KeyFile, [string] $Command, [string] $Text) {
     $ErrorActionPreference = 'SilentlyContinue'     # Windows PowerShell treats any message from ssh as an error
-    $Text | ssh.exe -i $KeyFile -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL `
-        -o LogLevel=ERROR "ai@$Address" $Command 2>$null | Select-Object -First 1
+    # ServerAlive: without it, ssh waits forever if the VM restarts at just this moment.
+    $Text | ssh.exe -i $KeyFile -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 `
+        -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR "ai@$Address" $Command 2>$null |
+        Select-Object -First 1
 }
 
 # Brings the Ubuntu part of an existing VM up to date with this script.
