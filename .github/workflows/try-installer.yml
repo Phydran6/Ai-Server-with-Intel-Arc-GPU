@@ -64,25 +64,10 @@ jobs:
           while (($n = $pipe.Read($data, 0, 4096)) -gt 0) { $log.Write($data, 0, $n); $log.Flush() }
           '@
 
-      - name: Which command installs WSL?
-        timeout-minutes: 8
+      - name: Pretend the WSL libraries, no wsl command installs WSL on this machine
         run: |
-          $ErrorActionPreference = 'Continue'
-          $env:WSL_UTF8 = 1
-          (Get-Item C:\Windows\System32\wsl.exe).VersionInfo.ProductVersion
-          dism.exe /Online /Get-Features | Select-String 'Subsystem|VirtualMachinePlatform' -Context 0, 1
-          Get-Command winget.exe -ErrorAction SilentlyContinue | Format-Table Source, Version
-          foreach ($try in 'winget.exe install --id Microsoft.WSL --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity', 'wsl.exe --install --no-launch', 'wsl.exe --install') {
-              $exe, $arguments = $try -split ' ', 2
-              try {
-                  $p = Start-Process $exe $arguments -NoNewWindow -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt -ErrorAction Stop; $null = $p.Handle
-                  $ended = $p.WaitForExit(140000); if (-not $ended) { $p.Kill() }
-                  "=== $try : ended=$ended code=$($p.ExitCode) libraries=$(Test-Path "$env:ProgramFiles\WSL\lib\libdxcore.so")"
-                  ((Get-Content out.txt, err.txt | Where-Object { $_.Trim().Length -gt 3 }) | Select-Object -Last 15) -join ' | '
-              } catch { "=== $try : $_" }
-              if (Test-Path "$env:ProgramFiles\WSL\lib\libdxcore.so") { Get-ChildItem "$env:ProgramFiles\WSL\lib" | Format-Table Name, Length; break }
-          }
-          exit 0
+          New-Item -ItemType Directory -Force "$env:ProgramFiles\WSL\lib" | Out-Null
+          'libdxcore.so', 'libd3d12.so', 'libd3d12core.so' | ForEach-Object { Set-Content "$env:ProgramFiles\WSL\lib\$_" x }
 
       - name: Run the one-liner
         timeout-minutes: 12

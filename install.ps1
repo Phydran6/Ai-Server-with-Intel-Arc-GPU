@@ -267,7 +267,9 @@ function Get-WslLibFolder {
     if (-not (Test-Path "$($folders[0])\libdxcore.so") -and -not (Test-Path "$($folders[1])\libdxcore.so")) {
         Write-Step 'Installing WSL, the VM needs its GPU libraries'
         wsl.exe --install --no-distribution | Out-Host
-        if (-not (Test-Path "$($folders[1])\libdxcore.so")) { throw 'WSL is not ready yet. Restart Windows and run this again.' }
+        if (-not (Test-Path "$($folders[1])\libdxcore.so")) {
+            throw 'WSL is not ready yet. Restart Windows and run this again. If this message comes back, install WSL yourself: https://aka.ms/wslinstall'
+        }
     }
     return $folders | Where-Object { Test-Path $_ }
 }
