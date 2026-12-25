@@ -13,6 +13,14 @@ Self-hosted AI server for image-to-video and text-to-video generation using Inte
 - ✅ No cloud dependencies - fully local
 - ✅ No content restrictions
 
+## Which guide?
+
+| Your setup | Guide |
+|------------|-------|
+| Ubuntu directly on the PC | This page |
+| Windows with WSL2 | [WSL2-Setup-Anleitung.md](WSL2-Setup-Anleitung.md) |
+| Windows 11 Pro with an Ubuntu VM, one command, simple page for editing images (experimental) | [HyperV-Setup-Anleitung.md](HyperV-Setup-Anleitung.md) |
+
 ## Requirements
 
 ### Hardware
