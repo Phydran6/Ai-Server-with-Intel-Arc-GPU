@@ -208,12 +208,13 @@ For a VM with another name, download the script and run it with `-VMName`.
 
 ## What has been tested
 
-- ✅ Windows Server 2025 with real Hyper-V, but a pretended GPU: creating the VM, first boot, building and loading the GPU module, finding the VM's address, running the command again after a driver change, removing everything
-- ✅ Windows 11 (an ARM machine) with real Hyper-V, but a pretended GPU and WSL: everything up to starting the VM
-- ✅ Intel's runtime, PyTorch 2.16.0 and ComfyUI 0.50.0: installed and started in the same Ubuntu image, without a GPU
+- ✅ Windows 11 Pro with an **Arc A770**: the installer from start to finish, PyTorch calculates correctly on the card inside the VM, ComfyUI starts
+- ✅ The simple page with the real model, but on a CPU: creating an image and editing it, with German prompts
+- ✅ Windows Server 2025 with real Hyper-V, but a pretended GPU: installing, updating a VM from an older version, uninstalling
+- ✅ Windows 11 (an ARM machine): turning off Hyper-V with the uninstaller
 - ✅ Simulated runs with stand-ins for the Hyper-V commands, for example for errors and restarts
-- ❌ Not tested yet: turning on Hyper-V and installing WSL on a PC that lacks them. `wsl --install` failed on the Windows 11 test machine; if that happens to you, [install WSL yourself](https://aka.ms/wslinstall) and run the command again
-- ❌ Not tested yet: an Arc card inside the VM. Others have reported an [Arc A380 working in a Hyper-V VM](https://www.cardus.com/2025/01/06/frigate-nvr-docker-in-a-hyper-v-vm-with-a-virtualized-partitioned-gpu/) this way, but with OpenVINO instead of PyTorch
+- ❌ Not tested yet: speed and memory use of the image model on an Arc card
+- ❌ Not tested yet: installing WSL on a PC that lacks it. `wsl --install` failed on a Windows 11 test machine; if that happens to you, [install WSL yourself](https://aka.ms/wslinstall) and run the command again
 
 Please open an issue with your result.
 
