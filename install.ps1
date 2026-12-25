@@ -35,6 +35,11 @@ COMFYUI=/home/$APP_USER/ComfyUI
 TORCH="torch==2.16.0+xpu torchvision==0.29.2+xpu torchaudio==2.11.1+xpu"
 DXG_VERSION=6.18.68.2           # tag linux-msft-wsl-6.18.68.2 of microsoft/WSL2-Linux-Kernel
 DXG_COMMIT=973583ffa754d182305783311dfd0635c68f53a5
+CHAT=/home/$APP_USER/chat
+CHAT_MODEL="Gemma 4 26B"
+LLAMA_VERSION=b13710
+LLAMA_SHA256=af328d0bb2baa1625e6bceab1ef7e49f10c57953f8759adb8c931f95f7922894
+WEBUI_VERSION=0.14.3
 DONE=/var/lib/ai-server
 mkdir -p "$DONE" /run/ai-server
 
@@ -98,7 +103,7 @@ install_kernel() {
     [[ $(uname -r) == *-azure ]] && modinfo dxgkrnl >/dev/null 2>&1 && return
     [ ! -e "$DONE/kernel" ] || fail "The VM did not start the Azure kernel with the GPU module (running: $(uname -r))"
 
-    status "1/5 Installing the Hyper-V kernel and the GPU module"
+    status "1/6 Installing the Hyper-V kernel and the GPU module"
     # Right after the first boot the network or the package lists can still be busy.
     for _ in 1 2 3 4 5 6; do
         if apt_get update -o APT::Update::Error-Mode=any; then break; fi
@@ -107,13 +112,13 @@ install_kernel() {
     apt_get install linux-azure-lts-24.04 dkms gcc make
     install_dxgkrnl "$(linux-version list | grep -- '-azure$' | linux-version sort | tail -n 1)"
     touch "$DONE/kernel"
-    status "1/5 Restarting the VM with the new kernel"
+    status "1/6 Restarting the VM with the new kernel"
     systemctl reboot
     exit 0
 }
 
 install_gpu_runtime() {
-    status "2/5 Checking the GPU"
+    status "2/6 Checking the GPU"
     modprobe dxgkrnl
     # /dev/dxg also exists without a GPU, so look for the virtual GPU itself: Microsoft (1414), device 008e.
     [ -n "$(lspci -n -d 1414:008e)" ] ||
@@ -127,7 +132,7 @@ install_gpu_runtime() {
     ldconfig
 
     if [ ! -e "$DONE/gpu-runtime" ]; then
-        status "2/5 Installing Intel's GPU runtime"
+        status "2/6 Installing Intel's GPU runtime"
         add-apt-repository -y ppa:kobuk-team/intel-graphics
         apt_get install libze-intel-gpu1 intel-opencl-icd clinfo
         touch "$DONE/gpu-runtime"
@@ -138,7 +143,7 @@ install_gpu_runtime() {
 
 install_comfyui() {
     [ ! -e "$DONE/comfyui" ] || return 0
-    status "3/5 Installing PyTorch and ComfyUI (large download)"
+    status "3/6 Installing PyTorch and ComfyUI (large download)"
     apt_get install python3-venv git
     runuser -u "$APP_USER" -- env HOME="/home/$APP_USER" TORCH="$TORCH" bash -euo pipefail <<'EOF' ||
 export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_PROGRESS_BAR=off PIP_RETRIES=10
@@ -172,7 +177,7 @@ EOF
 }
 
 test_gpu() {
-    status "4/5 Testing PyTorch on the GPU"
+    status "4/6 Testing PyTorch on the GPU"
     GPU=$(runuser -u "$APP_USER" -- "$COMFYUI/venv/bin/python" - <<'EOF'
 import torch
 assert torch.xpu.is_available(), "PyTorch does not see the GPU"
@@ -184,15 +189,15 @@ EOF
     ) || fail "PyTorch cannot use the GPU (details: sudo journalctl -u ai-server-setup)"
 }
 
-# The image model of the simple page: FLUX.2 [klein] 4B, Apache 2.0 license.
+# Downloads a model file unless it is already there. What it is for, file, checksum, address at Hugging Face.
 download_model() {
-    local file=$COMFYUI/models/$1 sha256=$2 url=https://huggingface.co/$3
+    local file=$2 sha256=$3 url=https://huggingface.co/$4
     [ ! -e "$file" ] || return 0
-    status "5/5 Downloading the image model (12.5 GB): ${file##*/}"
+    status "$1: ${file##*/}"
     # Continues where an interrupted download stopped.
     runuser -u "$APP_USER" -- curl -fsSL --retry 10 --retry-all-errors -C - -o "$file.part" "$url" ||
         [ "$(sha256sum "$file.part" 2>/dev/null | cut -d ' ' -f 1)" = "$sha256" ] ||
-        fail "The image model could not be downloaded. Run the installer on the PC again, it continues the download."
+        fail "${file##*/} could not be downloaded. Run the installer on the PC again, it continues the download."
     if ! echo "$sha256  $file.part" | sha256sum -c --quiet; then
         rm -f "$file.part"
         fail "The download of ${file##*/} is damaged. Run the installer on the PC again."
@@ -201,33 +206,108 @@ download_model() {
 }
 
 # A page for "image in, prompt, go". ComfyUI serves it as /simple and does the work.
+# The image model is FLUX.2 [klein] 4B, Apache 2.0 license.
 install_simple_page() {
     local dir=$COMFYUI/custom_nodes/ai-server-simple
     local klein=Comfy-Org/Flux-2-Klein-4B/resolve/5b3abca5c0dc1ecd4eaf3340868d09063fc1c965/split_files
-    download_model vae/flux2-vae.safetensors \
+    local models=$COMFYUI/models label="5/6 Downloading the image model (12.5 GB)"
+    download_model "$label" "$models/vae/flux2-vae.safetensors" \
         868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3 "$klein/vae/flux2-vae.safetensors"
-    download_model diffusion_models/flux-2-klein-4b-fp8.safetensors \
+    download_model "$label" "$models/diffusion_models/flux-2-klein-4b-fp8.safetensors" \
         97ed34fe0567e436200f2faee3939b88f2b5d99f8af2a4dc16532c4245c0ccb6 \
         black-forest-labs/FLUX.2-klein-4b-fp8/resolve/5b4408e59397a4a37ccb46afe426d8ed86379441/flux-2-klein-4b-fp8.safetensors
-    download_model text_encoders/qwen_3_4b.safetensors \
+    download_model "$label" "$models/text_encoders/qwen_3_4b.safetensors" \
         6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a "$klein/text_encoders/qwen_3_4b.safetensors"
 
     mkdir -p "$dir"
     cat > "$dir/__init__.py" <<'EOF'
-# Adds the page /simple to ComfyUI.
+# Adds the page /simple to ComfyUI and lets the AI chat share the GPU with it: whoever works gets all of its memory.
+import asyncio
 from pathlib import Path
+
+import aiohttp
 from aiohttp import web
+
+import comfy.model_management
 from server import PromptServer
 
 NODE_CLASS_MAPPINGS = {}
+LLAMA = "http://127.0.0.1:8081"
+server = PromptServer.instance
+handover = asyncio.Lock()   # held while the GPU changes hands
+answers = 0                 # chat answers being written right now
 
 
 async def simple(request):
     return web.FileResponse(Path(__file__).with_name("page.html"), headers={"Cache-Control": "no-cache"})
 
 
+async def loaded_chat_models(session):
+    async with session.get(f"{LLAMA}/models") as response:
+        models = (await response.json())["data"]
+    return [model["id"] for model in models if model["status"]["value"] not in ("unloaded", "sleeping")]
+
+
+@web.middleware
+async def before_image(request, handler):
+    if request.method != "POST" or request.path not in ("/prompt", "/api/prompt"):
+        return await handler(request)
+    async with handover:
+        while answers:
+            await asyncio.sleep(0.2)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+                for model in await loaded_chat_models(session):
+                    async with session.post(f"{LLAMA}/models/unload?wait=1", json={"model": model}):
+                        pass
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            pass    # there is no chat, or it is not running
+        return await handler(request)
+
+
+async def free_image_models():
+    while server.prompt_queue.get_tasks_remaining():
+        await asyncio.sleep(0.2)
+    if comfy.model_management.loaded_models():
+        server.prompt_queue.set_flag("unload_models", True)
+        server.prompt_queue.set_flag("free_memory", True)
+        for _ in range(100):
+            await asyncio.sleep(0.2)
+            if not comfy.model_management.loaded_models():
+                break
+        await asyncio.sleep(1)  # the memory itself is released right after that
+
+
+# The chat page asks here instead of asking llama.cpp directly.
+async def chat(request):
+    global answers
+    works = request.method == "POST"
+    if works:
+        async with handover:
+            await free_image_models()
+            answers += 1
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None), auto_decompress=False) as session:
+            async with session.request(request.method, f"{LLAMA}/v1/{request.match_info['path']}",
+                                       data=await request.read(), headers={"Content-Type": "application/json"}) as answer:
+                response = web.StreamResponse(status=answer.status, headers={
+                    "Content-Type": answer.headers.get("Content-Type", "application/json")})
+                await response.prepare(request)
+                async for part in answer.content.iter_any():
+                    await response.write(part)
+                await response.write_eof()
+                return response
+    except aiohttp.ClientConnectorError:
+        return web.json_response({"error": {"message": "The language model is not running."}}, status=503)
+    finally:
+        if works:
+            answers -= 1
+
+
 # Not with "routes" like ComfyUI's own API, which is going to be available below /api only.
-PromptServer.instance.app.router.add_get("/simple", simple)
+server.app.router.add_get("/simple", simple)
+server.app.router.add_route("*", "/chat/v1/{path:.*}", chat)
+server.app.middlewares.append(before_image)
 EOF
     cat > "$dir/page.html" <<'EOF'
 <!DOCTYPE html>
@@ -502,14 +582,140 @@ EOF
 }
 
 start_comfyui() {
-    status "5/5 Starting ComfyUI"
+    status "5/6 Starting ComfyUI"
     systemctl restart comfyui   # not enabled on its own: at boot it has to wait for the checks above
     for _ in $(seq 120); do
         curl -fsS -o /dev/null http://127.0.0.1:8188/simple 2>/dev/null && break
         sleep 2
     done
     curl -fsS -o /dev/null http://127.0.0.1:8188/simple || fail "ComfyUI does not start (details: sudo journalctl -u comfyui)"
-    status "READY: $GPU"
+}
+
+# The AI chat: Open WebUI in the browser, llama.cpp with Gemma 4 (Apache 2.0 license) on the GPU.
+install_chat() {
+    local done="$DONE/chat-$LLAMA_VERSION-$WEBUI_VERSION" archive=llama-$LLAMA_VERSION-bin-ubuntu-sycl-fp16-x64.tar.gz
+    local gemma=unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb48e663fd284577b04978a94ffccb261841
+    local label="6/6 Downloading the language model (14 GB)" address answer speed
+    if [ ! -e "$done" ]; then
+        status "6/6 Installing the AI chat"
+        runuser -u "$APP_USER" -- env HOME="/home/$APP_USER" CHAT="$CHAT" ARCHIVE="$archive" SHA256="$LLAMA_SHA256" \
+            LLAMA_VERSION="$LLAMA_VERSION" WEBUI_VERSION="$WEBUI_VERSION" bash -euo pipefail <<'EOF' ||
+export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_PROGRESS_BAR=off PIP_RETRIES=10
+mkdir -p "$CHAT/model" "$CHAT/data"
+cd "$CHAT"
+curl -fsSL --retry 10 --retry-all-errors -o llama.tar.gz \
+    "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_VERSION/$ARCHIVE"
+echo "$SHA256  llama.tar.gz" | sha256sum -c --quiet
+rm -rf llama
+mkdir llama
+tar -xzf llama.tar.gz -C llama --strip-components=1
+rm llama.tar.gz
+# Intel's libraries in the version this llama.cpp was built with.
+python3 -m venv runtime
+runtime/bin/pip install --no-deps \
+    intel-cmplr-lib-rt==2026.2.1 intel-cmplr-lib-ur==2026.2.1 intel-openmp==2026.2.1 \
+    intel-sycl-rt==2026.2.1 mkl==2026.2.2 onednn==2026.1.2 onemkl-sycl-blas==2026.2.2 \
+    tbb==2023.3.0 tcmlib==1.7.0 umf==1.3.0
+python3 -m venv webui
+webui/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu    # the default one brings CUDA along
+webui/bin/pip install "open-webui==$WEBUI_VERSION"
+EOF
+            fail "The programs could not be installed (details: sudo journalctl -u ai-server-setup)"
+    fi
+    download_model "$label" "$CHAT/model/gemma-4-26B-A4B-it-UD-Q3_K_M.gguf" \
+        811882f6df81c8ea204a5d382f196d6bd601245091786912d4c70df41cdfa052 "$gemma/gemma-4-26B-A4B-it-UD-Q3_K_M.gguf"
+    download_model "$label" "$CHAT/model/mmproj-F16.gguf" \
+        418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f "$gemma/mmproj-F16.gguf"
+
+    status "6/6 Starting the AI chat"
+    # Reading images is left to the CPU, so that the model itself fits into 16 GB.
+    cat > "$CHAT/models.ini" <<EOF
+version = 1
+
+[$CHAT_MODEL]
+model = $CHAT/model/gemma-4-26B-A4B-it-UD-Q3_K_M.gguf
+mmproj = $CHAT/model/mmproj-F16.gguf
+no-mmproj-offload = true
+ctx-size = 16384
+parallel = 1
+cache-ram = 1024
+reasoning = off
+EOF
+    cat > /etc/systemd/system/llama.service <<EOF
+[Unit]
+Description=llama.cpp, the language model of the AI chat
+
+[Service]
+User=$APP_USER
+WorkingDirectory=$CHAT
+Environment=LD_LIBRARY_PATH=$CHAT/runtime/lib ONEAPI_DEVICE_SELECTOR=level_zero:gpu
+ExecStart=$CHAT/llama/llama-server --host 127.0.0.1 --port 8081 --models-preset $CHAT/models.ini --models-max 1 --no-ui
+Restart=on-failure
+RestartSec=10
+EOF
+    # No login, so only the page itself may use Open WebUI, not other websites in the same browser.
+    # Its built-in tools would add about 10,000 tokens to every question.
+    address=$(hostname -I | cut -d ' ' -f 1)
+    cat > /etc/systemd/system/open-webui.service <<EOF
+[Unit]
+Description=Open WebUI, the page of the AI chat
+
+[Service]
+User=$APP_USER
+WorkingDirectory=$CHAT/data
+Environment=DATA_DIR=$CHAT/data WEBUI_AUTH=False ENABLE_OLLAMA_API=False ENABLE_EVALUATION_ARENA_MODELS=False
+Environment=OPENAI_API_BASE_URL=http://127.0.0.1:8188/chat/v1 OPENAI_API_KEY=none
+Environment=ENABLE_VERSION_UPDATE_CHECK=False ANONYMIZED_TELEMETRY=False
+Environment=ENABLE_TAGS_GENERATION=False ENABLE_FOLLOW_UP_GENERATION=False
+Environment='DEFAULT_MODEL_METADATA={"capabilities":{"builtin_tools":false}}'
+Environment=CORS_ALLOW_ORIGIN=http://$(hostname).mshome.net:8080;http://$(hostname):8080;http://$address:8080
+ExecStart=$CHAT/webui/bin/open-webui serve --host 0.0.0.0 --port 8080
+Restart=on-failure
+RestartSec=10
+EOF
+    systemctl daemon-reload
+    systemctl restart llama open-webui
+
+    if [ ! -e "$done" ]; then
+        status "6/6 Testing the language model on the GPU"
+        for _ in $(seq 30); do
+            curl -fsS -o /dev/null http://127.0.0.1:8081/health 2>/dev/null && break
+            sleep 2
+        done
+        answer=$(curl -sS --max-time 900 http://127.0.0.1:8188/chat/v1/chat/completions -d "{\"model\": \"$CHAT_MODEL\",
+            \"max_tokens\": 120, \"messages\": [{\"role\": \"user\", \"content\": \"Describe the capital of France.\"}]}") ||
+            fail "The language model does not answer (details: sudo journalctl -u llama)"
+        [[ $answer == *Paris* ]] ||
+            fail "The language model gives no useful answer (details: sudo journalctl -u llama): ${answer:0:200}"
+        speed=$(python3 -c 'import json, sys; print(round(json.load(sys.stdin)["timings"]["predicted_per_second"]))' <<< "$answer")
+        echo "The language model writes $speed tokens per second"
+        touch "$done"
+    fi
+    for _ in $(seq 150); do
+        curl -fsS -o /dev/null http://127.0.0.1:8080/health 2>/dev/null && return 0
+        sleep 2
+    done
+    fail "Open WebUI does not start (details: sudo journalctl -u open-webui)"
+}
+
+# The images work without the chat, so a problem with the chat must not stop the server.
+add_chat() {
+    rm -f /run/ai-server/chat-problem
+    set +e
+    trap - ERR
+    (
+        set -Ee
+        fail() { trap - ERR; echo "$*" > /run/ai-server/chat-problem; exit 1; }
+        trap 'unexpected "$LINENO" "$BASH_COMMAND"' ERR
+        install_chat
+    )
+    set -e
+    if [ -e /run/ai-server/chat-problem ]; then
+        systemctl stop llama open-webui 2>/dev/null || true
+        status "READY: $GPU (without the AI chat: $(cat /run/ai-server/chat-problem))"
+    else
+        status "READY: $GPU"
+    fi
 }
 
 # Finish a package installation that was cut off, for example because the PC was switched off. Another one may be running.
@@ -523,6 +729,7 @@ install_comfyui
 test_gpu
 install_simple_page
 start_comfyui
+add_chat
 '@
 }
 
@@ -895,7 +1102,7 @@ function Wait-AiServer([string] $VMName, [string] $KeyFile) {
     Write-Step 'Setting up Ubuntu in the VM. This takes a while; Ctrl+C is safe, the VM carries on by itself.'
     Write-Host "    To see its screen: vmconnect.exe localhost $VMName"
     $shown = ''
-    $deadline = (Get-Date).AddHours(2)
+    $deadline = (Get-Date).AddHours(4)
     while ((Get-Date) -lt $deadline) {
         $address = Get-VMAddress $VMName
         $status = if ($address) { Invoke-Guest $address $KeyFile 'cat /run/ai-server/status' }
@@ -906,7 +1113,7 @@ function Wait-AiServer([string] $VMName, [string] $KeyFile) {
         if ($status -like 'READY*' -or $status -like 'FAILED*') { return [pscustomobject]@{ Address = $address; Status = $status } }
         Start-Sleep -Seconds 5
     }
-    throw "The VM did not finish within two hours. Look at its screen: vmconnect.exe localhost $VMName"
+    throw "The VM did not finish within four hours. Look at its screen: vmconnect.exe localhost $VMName"
 }
 
 function Install-AiServer {
@@ -949,7 +1156,7 @@ function Install-AiServer {
             Write-Host ''
             Write-Host "  GPU      $($gpu.Name), driver $($gpu.DriverVersion) (Windows keeps using it as well)"
             Write-Host "  VM       $VMName with Ubuntu 24.04, $CpuCount CPUs, $MemoryGB GB RAM, network '$SwitchName'"
-            Write-Host "  Folder   $Path (needs about 40 GB, grows up to $DiskGB GB)"
+            Write-Host "  Folder   $Path (needs about 60 GB, grows up to $DiskGB GB)"
             Write-Host ''
             if (-not $Yes) {
                 $answer = Read-Host 'Press Enter to start, type another folder to use that one, or press Ctrl+C to cancel'
@@ -983,6 +1190,10 @@ function Install-AiServer {
             Set-Content -LiteralPath $shortcut "[InternetShortcut]`r`nURL=http://${server}:8188/simple" -ErrorAction Continue
             Write-Host "Done, the AI server is running on the $($result.Status -replace '^READY: ')" -ForegroundColor Green
             Write-Host "  AI Images  http://${server}:8188/simple (also on your desktop: AI Images)" -ForegroundColor Green
+            if ($result.Status -notlike '*without the AI chat*') {
+                Set-Content -LiteralPath "$env:PUBLIC\Desktop\AI Chat.url" "[InternetShortcut]`r`nURL=http://${server}:8080" -ErrorAction Continue
+                Write-Host "  AI Chat    http://${server}:8080 (also on your desktop: AI Chat)" -ForegroundColor Green
+            }
             Write-Host "  ComfyUI    http://${server}:8188"
         } else {
             Write-Host 'The VM is running, but the setup inside stopped (see the FAILED line above).' -ForegroundColor Red

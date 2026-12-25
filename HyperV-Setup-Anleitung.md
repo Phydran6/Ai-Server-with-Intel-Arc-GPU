@@ -1,6 +1,6 @@
 # ComfyUI AI Server with Intel Arc GPU in a Hyper-V VM
 
-One command on a Windows 11 PC creates an Ubuntu 24.04 VM, gives it access to the Intel Arc GPU of the PC and installs ComfyUI in it, with a simple page on top: image in, prompt, go. Windows keeps using the GPU as well.
+One command on a Windows 11 PC creates an Ubuntu 24.04 VM, gives it access to the Intel Arc GPU of the PC and installs ComfyUI in it, with a simple page on top: image in, prompt, go. An AI chat (Open WebUI) runs on the card as well. Windows keeps using the GPU as well.
 
 > ⚠️ **Experimental.** Microsoft supports sharing a GPU with a Hyper-V VM only on Windows Server. On Windows 11 Pro it uses the same technique as WSL2, but [without support](https://learn.microsoft.com/en-us/troubleshoot/windows-server/virtualization/troubleshoot-hyper-v-gpu-assignment-partitioning-passthrough-issues). It works with an Arc A770, see [What has been tested](#what-has-been-tested). The way with more experience behind it is [WSL2](WSL2-Setup-Anleitung.md).
 
@@ -21,8 +21,8 @@ Compared to WSL2, the VM is a separate server with its own network address that 
 - Virtualization enabled in the BIOS
 - Intel Arc GPU with the current Intel graphics driver
 - 32GB RAM recommended, half of it is reserved for the VM while it runs
-- 40GB free disk space, more for additional models
-- About 18GB of downloads
+- 60GB free disk space, more for additional models
+- About 34GB of downloads
 
 ## Quick Start
 
@@ -54,6 +54,14 @@ The page uses [FLUX.2 [klein] 4B](https://huggingface.co/black-forest-labs/FLUX.
 
 Everything else, such as videos and own workflows, is in ComfyUI itself: `http://ai-server.mshome.net:8188`
 
+### 4. Chat
+
+Open **AI Chat** on your desktop, or `http://ai-server.mshome.net:8080`. It is [Open WebUI](https://github.com/open-webui/open-webui) with the language model Gemma 4 26B (Apache 2.0 license), which also understands pictures. Everything runs on your PC, no account needed.
+
+Chat and images take turns, so that each can use the whole memory of the card. After switching from one to the other, the first answer or image takes longer, because the model has to be loaded again.
+
+The model is chosen for cards with 16GB. With less, part of it runs on the CPU, which is slower.
+
 ### Already installed?
 
 Run the same command again. It updates the VM, adds what is missing and keeps your models and images.
@@ -84,14 +92,15 @@ On Windows:
 - turns on Hyper-V, and installs WSL (without a distribution) if it is missing, because the VM needs its GPU libraries
 - downloads Ubuntu 24.04 from Canonical, checks the checksum and creates the VM. Secure Boot is off, because the GPU module is built inside the VM
 - copies the Linux files of the Windows GPU driver to a second disk of the VM
-- creates an SSH key in `%USERPROFILE%\.ssh\ai-server` and the desktop shortcut **AI Images**
+- creates an SSH key in `%USERPROFILE%\.ssh\ai-server` and the desktop shortcuts **AI Images** and **AI Chat**
 
 Inside the VM:
 
 - installs Ubuntu's Azure kernel, which is made for Hyper-V, and builds Microsoft's GPU module `dxgkrnl` for it
 - installs Intel's GPU runtime, PyTorch with XPU support and ComfyUI with its Manager
 - downloads FLUX.2 [klein] 4B (12.5GB) and adds the page `/simple` to ComfyUI
-- runs ComfyUI as the service `comfyui`, which starts by itself
+- installs Open WebUI and [llama.cpp](https://github.com/ggml-org/llama.cpp) in `~/chat` and downloads Gemma 4 26B (14GB). If that fails, the images still work and the installer names the reason
+- runs the services `comfyui`, `llama` and `open-webui`, which start by themselves
 
 ## Everyday use
 
@@ -152,7 +161,7 @@ Connect-VMNetworkAdapter -VMName ai-server -SwitchName LAN
 (Get-VMNetworkAdapter -VMName ai-server).IPAddresses
 ```
 
-⚠️ ComfyUI has no login. Everyone in that network can use it.
+⚠️ ComfyUI and Open WebUI have no login. Everyone in that network can use them and read the chats.
 
 ## Troubleshooting
 
@@ -164,6 +173,12 @@ ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net sudo journalctl -fu ai-serve
 
 # ComfyUI
 ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net sudo journalctl -fu comfyui
+
+# Language model of the chat
+ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net sudo journalctl -fu llama
+
+# Open WebUI
+ssh -i $HOME\.ssh\ai-server ai@ai-server.mshome.net sudo journalctl -fu open-webui
 
 # The VM's screen
 vmconnect.exe localhost ai-server
@@ -199,7 +214,7 @@ In PowerShell as **Administrator**:
 irm https://raw.githubusercontent.com/Phydran6/Ai-Server-with-Intel-Arc-GPU/main/uninstall.ps1 | iex
 ```
 
-This deletes the VM **including all models and images**, the SSH key and the desktop shortcut. It asks before it starts, and then separately:
+This deletes the VM **including all models, images and chats**, the SSH key and the desktop shortcuts. It asks before it starts, and then separately:
 
 - **Hyper-V:** whether to turn it off. If there are other VMs, it stays on without asking.
 - **WSL:** whether to uninstall it. If there is a Linux installed in it, it stays without asking.
@@ -213,7 +228,9 @@ For a VM with another name, download the script and run it with `-VMName`.
 - ✅ Windows Server 2025 with real Hyper-V, but a pretended GPU: installing, updating a VM from an older version, uninstalling
 - ✅ Windows 11 (an ARM machine): turning off Hyper-V with the uninstaller
 - ✅ Simulated runs with stand-ins for the Hyper-V commands, for example for errors and restarts
-- ❌ Not tested yet: speed and memory use of the image model on an Arc card
+- ✅ Editing an image (768x1360) on the Arc A770: 28 seconds for the first one including loading the models, 7 of them for the 4 steps
+- ✅ The chat with the real model, but on a CPU: questions, a picture, and taking turns with the images
+- ❌ Not tested yet: the chat on an Arc card
 - ❌ Not tested yet: installing WSL on a PC that lacks it. `wsl --install` failed on a Windows 11 test machine; if that happens to you, [install WSL yourself](https://aka.ms/wslinstall) and run the command again
 
 Please open an issue with your result.

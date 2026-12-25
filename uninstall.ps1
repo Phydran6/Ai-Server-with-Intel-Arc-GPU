@@ -70,7 +70,7 @@ function Remove-PersonalFile {
         $others = @($lines | Where-Object { $_ -notlike "$VMName.mshome.net*" })
         if ($others.Count -lt $lines.Count) { [IO.File]::WriteAllText($knownHosts, -join ($others | ForEach-Object { "$_`n" })) }
     }
-    Remove-Item -LiteralPath "$env:PUBLIC\Desktop\AI Images.url" -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$env:PUBLIC\Desktop\AI Images.url", "$env:PUBLIC\Desktop\AI Chat.url" -Force -ErrorAction SilentlyContinue
 }
 
 # Returns $true if Windows has to be restarted.
