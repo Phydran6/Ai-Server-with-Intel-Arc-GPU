@@ -2,7 +2,7 @@
 
 One command on a Windows 11 PC creates an Ubuntu 24.04 VM, gives it access to the Intel Arc GPU of the PC and installs ComfyUI in it. Windows keeps using the GPU as well.
 
-> ⚠️ **Experimental.** Microsoft supports sharing a GPU with a Hyper-V VM only on Windows Server. On Windows 11 Pro it uses the same technique as WSL2, but [without support](https://learn.microsoft.com/en-us/troubleshoot/windows-server/virtualization/troubleshoot-hyper-v-gpu-assignment-partitioning-passthrough-issues). This script has not run on a real PC with an Arc card yet, see [What has been tested](#what-has-been-tested). The proven way is [WSL2](WSL2-Setup-Anleitung.md).
+> ⚠️ **Experimental.** Microsoft supports sharing a GPU with a Hyper-V VM only on Windows Server. On Windows 11 Pro it uses the same technique as WSL2, but [without support](https://learn.microsoft.com/en-us/troubleshoot/windows-server/virtualization/troubleshoot-hyper-v-gpu-assignment-partitioning-passthrough-issues). This script has not run with a real Arc card yet, see [What has been tested](#what-has-been-tested). The proven way is [WSL2](WSL2-Setup-Anleitung.md).
 
 ## Why Hyper-V?
 
@@ -187,10 +187,12 @@ Remove-Item $disks
 
 ## What has been tested
 
-- ✅ Ubuntu part up to building the GPU module: in an emulated VM, with the script's own disk image and first-boot settings
+- ✅ Windows Server 2025 with real Hyper-V, but a pretended GPU: creating the VM, first boot, building and loading the GPU module, finding the VM's address, running the command again after a driver change, removing everything
+- ✅ Windows 11 (an ARM machine) with real Hyper-V, but a pretended GPU and WSL: everything up to starting the VM
 - ✅ Intel's runtime, PyTorch 2.16.0 and ComfyUI 0.50.0: installed and started in the same Ubuntu image, without a GPU
-- ✅ Windows part: simulated runs with stand-ins for the Hyper-V commands
-- ❌ Not tested yet: a real Windows PC, and an Arc card inside the VM. Others have reported an [Arc A380 working in a Hyper-V VM](https://www.cardus.com/2025/01/06/frigate-nvr-docker-in-a-hyper-v-vm-with-a-virtualized-partitioned-gpu/) this way, but with OpenVINO instead of PyTorch
+- ✅ Simulated runs with stand-ins for the Hyper-V commands, for example for errors and restarts
+- ❌ Not tested yet: turning on Hyper-V and installing WSL on a PC that lacks them. `wsl --install` failed on the Windows 11 test machine; if that happens to you, [install WSL yourself](https://aka.ms/wslinstall) and run the command again
+- ❌ Not tested yet: an Arc card inside the VM. Others have reported an [Arc A380 working in a Hyper-V VM](https://www.cardus.com/2025/01/06/frigate-nvr-docker-in-a-hyper-v-vm-with-a-virtualized-partitioned-gpu/) this way, but with OpenVINO instead of PyTorch
 
 Please open an issue with your result.
 
